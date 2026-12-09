@@ -7,9 +7,11 @@ that converts those assumptions into PV/EV/AC.
 
 from __future__ import annotations
 
+import math
 import tomllib
-from dataclasses import asdict, dataclass, field, fields, replace
+from dataclasses import dataclass, field, fields, is_dataclass, replace
 from pathlib import Path
+from types import MappingProxyType
 from typing import Mapping, Tuple
 
 
@@ -329,6 +331,29 @@ def _check_range(name: str, bounds: Tuple[float, float], minimum: float | None =
         raise ValueError(f"{name} must be at least {minimum}, got {bounds!r}")
 
 
+def _frozen(name: str, value: object) -> object:
+    """A read-only copy of ``value``, refusing any number that is not finite."""
+    if isinstance(value, Mapping):
+        return MappingProxyType({k: _frozen(f"{name}[{k!r}]", v) for k, v in value.items()})
+    if isinstance(value, tuple):
+        return tuple(_frozen(name, v) for v in value)
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and not math.isfinite(value):
+        raise ValueError(f"{name} must be finite, got {value!r}")
+    return value
+
+
+def _freeze(settings: object) -> None:
+    """Make a settings group's mappings read-only copies and reject non-finite numbers.
+
+    The groups are frozen dataclasses, but a mapping field would still be the
+    caller's (or the default's) mutable dict, so an experiment could change the
+    defaults of every later run. TOML also accepts ``nan`` and ``inf``, which
+    no setting means.
+    """
+    for f in fields(settings):
+        object.__setattr__(settings, f.name, _frozen(f.name, getattr(settings, f.name)))
+
+
 def _check_probabilities(name: str, probs: Mapping[object, float]) -> None:
     """Raise ``ValueError`` unless ``probs`` holds non-negative weights with a positive sum."""
     if not probs or any(p < 0 for p in probs.values()) or sum(probs.values()) <= 0:
@@ -357,6 +382,10 @@ class PartitionSettings:
     dominant_rest_concentration: float = 1.8
 
     def __post_init__(self) -> None:
+        _freeze(self)
+        dirichlet_methods = set(PARTITION_METHODS) - {"dominant_wbs"}
+        if set(self.concentration) != dirichlet_methods:
+            raise ValueError(f"concentration must name exactly {sorted(dirichlet_methods)}")
         if any(alpha <= 0 for alpha in self.concentration.values()):
             raise ValueError("partition concentrations must be positive")
         _check_range("dominant_share_range", self.dominant_share_range, minimum=0.0)
@@ -383,6 +412,7 @@ class WbsTreeSettings:
     group_count_range: Tuple[int, int] = (2, 4)
 
     def __post_init__(self) -> None:
+        _freeze(self)
         _check_range("group_count_range", self.group_count_range, minimum=1)
 
 
@@ -408,6 +438,7 @@ class WbsWindowSettings:
     span_months_range: Tuple[int, int] = (10, 30)
 
     def __post_init__(self) -> None:
+        _freeze(self)
         if not 0.0 <= self.start_spread_fraction <= 1.0:
             raise ValueError("start_spread_fraction must be in [0, 1]")
         if self.start_jitter_months < 0:
@@ -453,6 +484,7 @@ class WorkPackageSettings:
     cost_factor_bounds: Tuple[float, float] = (0.72, 1.45)
 
     def __post_init__(self) -> None:
+        _freeze(self)
         _check_range("count_range", self.count_range, minimum=1)
         if self.count_noise_sd < 0 or self.min_size_ratio <= 0:
             raise ValueError("count_noise_sd must be >= 0 and min_size_ratio > 0")
@@ -460,9 +492,11 @@ class WorkPackageSettings:
             raise ValueError("bac_concentration must be positive")
         if len(self.duration_months) != len(self.duration_probs):
             raise ValueError("duration_months and duration_probs must have the same length")
-        if any(m < 1 for m in self.duration_months):
+        if any(m < 1 or m != int(m) for m in self.duration_months):
             raise ValueError("duration_months must be whole months of at least 1")
         _check_probabilities("duration_probs", dict(enumerate(self.duration_probs)))
+        if not math.isclose(sum(self.duration_probs), 1.0, rel_tol=0.0, abs_tol=1e-9):
+            raise ValueError("duration_probs must sum to 1")
         if self.start_jitter_months < 0:
             raise ValueError("start_jitter_months must be non-negative")
         _check_range("cost_factor_bounds", self.cost_factor_bounds, minimum=0.0)
@@ -499,6 +533,7 @@ class SpreadSettings:
     tail_floor_share: float = 0.03
 
     def __post_init__(self) -> None:
+        _freeze(self)
         _check_range("exp_rate_range", self.exp_rate_range, minimum=0.0)
         _check_range("middle_center_range", self.middle_center_range, minimum=0.0)
         _check_range("middle_width_range", self.middle_width_range, minimum=0.0)
@@ -549,6 +584,7 @@ class EvtSettings:
     milestone_weight_jitter: float = 0.15
 
     def __post_init__(self) -> None:
+        _freeze(self)
         allowed = {
             "one_month_probs": {"0_100", "percent_complete", "loe"},
             "two_month_probs": {"50_50", "weighted_milestone", "percent_complete", "loe"},
@@ -608,6 +644,7 @@ class TimeWarpSettings:
     stall_post_rate_range: Tuple[float, float] = (0.95, 1.25)
 
     def __post_init__(self) -> None:
+        _freeze(self)
         expected = set(G_RIGHT_TAIL)
         if set(self.right_tail) != expected or set(self.tail_caps) != expected:
             raise ValueError(f"right_tail and tail_caps must name exactly {sorted(expected)}")
@@ -658,6 +695,7 @@ class CostSettings:
     rework_spread_range: Tuple[float, float] = (0.8, 1.2)
 
     def __post_init__(self) -> None:
+        _freeze(self)
         if self.period_noise_sd < 0 or self.wp_month_noise_sd < 0:
             raise ValueError("noise standard deviations must be non-negative")
         _check_range("shock_length_range", self.shock_length_range, minimum=1)
@@ -688,6 +726,7 @@ class LogicSettings:
     predecessor_gap_scale_months: float = 2.0
 
     def __post_init__(self) -> None:
+        _freeze(self)
         _check_probabilities(
             "logic profile weights", {name: p["weight"] for name, p in self.profiles.items()}
         )
@@ -801,10 +840,12 @@ def settings_to_dict(settings: GeneratorSettings) -> dict:
     """Return the settings as plain nested dicts and lists, ready for JSON or a manifest."""
 
     def plain(value: object) -> object:
+        if is_dataclass(value):
+            return {f.name: plain(getattr(value, f.name)) for f in fields(value)}
         if isinstance(value, Mapping):
             return {str(k): plain(v) for k, v in value.items()}
         if isinstance(value, tuple):
             return [plain(v) for v in value]
         return value
 
-    return {name: plain(group) for name, group in asdict(settings).items()}
+    return plain(settings)

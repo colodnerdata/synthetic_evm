@@ -13,6 +13,7 @@ import dataclasses
 import json
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -26,7 +27,9 @@ from synthetic_evm import (
     settings_to_dict,
     validate_portfolio,
 )
-from synthetic_evm import config
+from synthetic_evm import config, engine
+from synthetic_evm.config import LogicSettings
+from tests.helpers import make_wp
 
 DRAWING_MODULES = [
     Path(config.__file__).with_name(name) for name in ("engine.py", "native.py")
@@ -49,6 +52,24 @@ def test_the_time_warp_and_logic_defaults_mirror_the_module_tables():
 def test_settings_are_immutable():
     with pytest.raises(dataclasses.FrozenInstanceError):
         DEFAULT_SETTINGS.cost.period_noise_sd = 0.5
+
+
+def test_mapping_settings_cannot_be_changed_in_place():
+    with pytest.raises(TypeError):
+        DEFAULT_SETTINGS.partition.concentration["balanced"] = 1.0
+    with pytest.raises(TypeError):
+        settings_from_mapping({}).time_warp.right_tail["minor_delay"]["low"] = 0.0
+    supplied = {"balanced": 10.0, "moderate": 2.5, "concentrated": 0.7}
+    settings = settings_from_mapping({"partition": {"concentration": supplied}})
+    supplied["balanced"] = 99.0  # the caller's dict is copied, not kept
+    assert settings.partition.concentration["balanced"] == 10.0
+
+
+def test_toml_rejects_nan_noise(tmp_path):
+    path = tmp_path / "experiment.toml"
+    path.write_text("[cost]\nperiod_noise_sd = nan\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="must be finite"):
+        load_settings(path)
 
 
 def test_toml_overrides_replace_only_the_named_fields(tmp_path):
@@ -85,6 +106,12 @@ def test_toml_overrides_replace_only_the_named_fields(tmp_path):
         ({"time_warp": {"tail_caps": {"minor_delay": 0.5}}}, "must name exactly"),
         ({"logic": {"predecessor_gap_scale_months": 0}}, "positive"),
         ({"wbs_tree": {"group_count_range": [0, 3]}}, "group_count_range"),
+        ({"cost": {"period_noise_sd": float("nan")}}, "must be finite"),
+        ({"spread": {"tail_floor_share": float("inf")}}, "must be finite"),
+        ({"partition": {"concentration": {"balanced": 10.0}}}, "must name exactly"),
+        ({"partition": {"concentration": {"balanced": 1, "moderat": 1, "concentrated": 1}}}, "must name exactly"),
+        ({"work_packages": {"duration_months": [1.9], "duration_probs": [1.0]}}, "whole months"),
+        ({"work_packages": {"duration_months": [3, 6], "duration_probs": [1, 1]}}, "sum to 1"),
     ],
 )
 def test_invalid_overrides_are_rejected_with_a_named_reason(overrides, message):
@@ -151,3 +178,30 @@ def test_draws_take_no_hard_coded_parameters(module):
                 ):
                     offenders.append(f"line {node.lineno}: rng.{node.func.attr}(... {sub.value} ...)")
     assert offenders == []
+
+
+# --- settings the engine must honor at their edges ------------------------------------
+
+
+def test_a_fixed_window_length_is_honored():
+    fixed = dataclasses.replace(DEFAULT_SETTINGS.wbs_windows, span_months_range=(10, 10))
+    windows = engine.make_wbs_windows(5, 60, np.random.default_rng(0), fixed)
+    assert [end - start + 1 for start, end in windows[:-1]] == [10, 10, 10, 10]
+    assert windows[-1][1] == 59  # the last window still reaches the baseline finish
+
+
+def test_a_milestone_minimum_above_a_short_duration_is_capped():
+    settings = dataclasses.replace(DEFAULT_SETTINGS.evt, milestone_count_range=(4, 5))
+    resource = np.full(3, 1 / 3)
+    weights = engine._planned_pv_weights(
+        3, "weighted_milestone", resource, np.random.default_rng(0), settings
+    )
+    assert weights.sum() == pytest.approx(1.0)
+
+
+def test_a_tiny_gap_scale_still_links_the_closest_predecessor():
+    profiles = {"all": {"weight": 1.0, "link_probability": 1.0}}
+    settings = LogicSettings(profiles=profiles, predecessor_gap_scale_months=0.001)
+    wps = [make_wp(planned_start=0, duration=2), make_wp(planned_start=3, duration=2)]
+    engine._assign_fs_relationships(wps, "all", np.random.default_rng(0), settings)
+    assert wps[1].predecessor_idx == 0

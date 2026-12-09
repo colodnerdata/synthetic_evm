@@ -212,7 +212,7 @@ def make_wbs_windows(
         remaining = plan_months - start
         min_span = min(span_low, remaining)
         max_span = min(span_high, remaining)
-        span = remaining if max_span <= min_span else int(rng.integers(min_span, max_span + 1))
+        span = max_span if max_span <= min_span else int(rng.integers(min_span, max_span + 1))
         end = min(plan_months - 1, start + span - 1)
         windows.append((start, end))
 
@@ -322,7 +322,7 @@ def _planned_pv_weights(
             milestone_months = np.arange(duration)
         else:
             low, high = settings.milestone_count_range
-            n_milestones = int(rng.integers(low, min(high, duration) + 1))
+            n_milestones = int(rng.integers(min(low, duration), min(high, duration) + 1))
             candidates = np.arange(duration - 1)
             take = min(n_milestones - 1, len(candidates))
             chosen = rng.choice(candidates, size=take, replace=False) if take else np.array([], dtype=int)
@@ -661,6 +661,10 @@ def _assign_fs_relationships(
         # randomness that repeated seeds do not all produce identical chains.
         gap_arr = np.asarray(gaps, dtype=float)
         weights = np.exp(-gap_arr / settings.predecessor_gap_scale_months)
+        if weights.sum() == 0.0:
+            # A tiny scale underflows every weight; measuring gaps from the
+            # closest candidate keeps the same preference without underflow.
+            weights = np.exp(-(gap_arr - gap_arr.min()) / settings.predecessor_gap_scale_months)
         weights /= weights.sum()
         succ.predecessor_idx = int(rng.choice(candidates, p=weights))
 
