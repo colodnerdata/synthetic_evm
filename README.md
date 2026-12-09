@@ -1,6 +1,6 @@
 # Synthetic EVM Generator
 
-Synthetic project / WBS / month **PV, EV and AC** data for earned value management (EVM) analysis, teaching and tooling. Each run simulates a portfolio of $100M, 60-month projects — one per configured scenario — and emits three flat tables shaped like a real contractor submission. The work packages, earned-value techniques, schedule logic and cost behavior that produce the numbers stay **latent**: the output contains only what a program office would actually receive.
+Synthetic **PV, EV and AC** data for earned value management (EVM) analysis, teaching and tooling, in the native shape of a contractor's EVM submission: a dotted WBS tree reported at every level, each month, with current-period and cumulative values, plus the baseline schedule's activities and dependencies. Each run simulates a portfolio of $100M, 60-month projects, one per configured scenario. How the work was actually executed (time warps, cost factors, rework) stays **latent**: the output contains only what a program office would actually receive.
 
 The generator is seeded and deterministic: the same seed and settings reproduce every number.
 
@@ -13,7 +13,7 @@ uv sync
 uv run python generate_evm.py --seed 12345 --out output
 ```
 
-The runner prints the project count and the range of dynamic reporting horizons, then writes `projects.csv`, `wbs_totals.csv` and `monthly.csv` to `--out`.
+The runner prints the project count and the range of dynamic reporting horizons, then writes `projects.csv`, `wbs.csv`, `reports.csv`, `activities.csv` and `dependencies.csv` to `--out`.
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -38,7 +38,7 @@ The runner prints the project count and the range of dynamic reporting horizons,
 
 ## Public output
 
-Three tables. Money is in currency units with two decimals; nothing is cumulative and no EVM metrics (CPI, SPI, EAC…) are stored — compute those from the raw values.
+Five tables, schema version `0.2.0` (stored in `projects.schema_version`). Money is in currency units with two decimals. No EVM metrics (CPI, SPI, EAC…) are stored; compute those from the raw values.
 
 ### `projects`
 
@@ -52,30 +52,50 @@ One row per project (one project per scenario).
 | `wbs_partition` | How BAC was split across WBS elements: `balanced`, `moderate`, `concentrated` or `dominant_wbs`. Cycled by project so a default run shows all four. |
 | `BAC` | Budget at completion for the project. |
 | `planned_duration_months` | Length of the baseline (PMB). |
+| `start_date` | A date in the month of period 1 (`generate_portfolio(start_date=...)`, default `2025-10-01`). |
+| `schema_version` | Version of this table layout. |
 
-### `wbs_totals`
+### `wbs`
 
-One row per project/WBS: `project_id`, `wbs_id` (`01`, `02`, … — keep it as text), `BAC`. WBS BACs sum to the project BAC to the cent.
+One row per WBS element at every level: `project_id`, `wbs_id`, `parent_wbs_id`, `level`, `is_leaf`, `BAC`.
 
-### `monthly`
+The tree is in the id: `1` is the project, `1.2` is a child of `1`, and `1.2.3` is a child of `1.2`. Today every project has three levels: the root, two to four level-2 groups (`WbsTreeSettings.group_count_range`), and the simulated elements as leaves. `parent_wbs_id`, `level` and `is_leaf` spell the tree out so a consumer need not parse ids. A parent's BAC is the sum of its children's, and the root's equals the project BAC, to the cent. Keep `wbs_id` and `parent_wbs_id` as text.
 
-One row per project/WBS/month: `project_id`, `wbs_id`, `month` (1-based), `PV`, `EV`, `AC`.
+### `reports`
 
-`PV`, `EV` and `AC` are **incremental period values, not cumulative**. Cumulate them with a running sum per project (or per WBS) to get the S-curves.
+One row per WBS element (every level) and monthly period: `project_id`, `wbs_id`, `period` (1-based), `period_end` (the last day of the month), then `PV_cur`, `EV_cur`, `AC_cur` (this period) and `PV_cum`, `EV_cum`, `AC_cum` (to date).
+
+Only the leaf elements are simulated. A parent's values are the sum of its children's, and each cumulative value is the running sum of the current-period values, both exact to the cent. `leaf_periods(data)` returns the leaf rows as a long table of incremental `PV`, `EV`, `AC`, which is what most models consume.
+
+### `activities`
+
+The baseline schedule, one row per activity: `project_id`, `activity_id` (`A0001`, … within a project), `wbs_id` (always a leaf), `planned_start_period`, `planned_finish_period` (inclusive, within the baseline) and `evt` (the earned-value technique). Actual start and finish are not published: progress shows only through EV.
+
+### `dependencies`
+
+Baseline logic between activities: `project_id`, `predecessor_id`, `successor_id`, `relationship` and `lag_periods`. The engine produces finish-to-start (`FS`) links with zero lag, between activities on the same leaf element.
 
 ### Opening the CSVs in Excel
 
-Excel treats `wbs_id` as a number when it opens a CSV directly, so `01` becomes `1` and saving writes that back. To keep the leading zero, load the file with *Data → From Text/CSV* (or Power Query) and set `wbs_id` to **Text**, or treat `wbs_id` as a label rather than a number in your analysis.
+Excel treats `wbs_id` as a number when it opens a CSV directly, so `1.10` becomes `1.1` and saving writes that back. Load the files with *Data → From Text/CSV* (or Power Query) and set `wbs_id` and `parent_wbs_id` to **Text**.
 
 ### Invariants
 
-`validate_portfolio` runs at the end of every `generate_portfolio` call and raises `AssertionError` if any of these break:
+`validate_portfolio` runs at the end of every `generate_portfolio` call and raises `AssertionError` if any of these break.
 
-- keys are unique (`project_id`; `project_id`+`wbs_id`; `project_id`+`wbs_id`+`month`);
-- WBS BACs reconcile to project BAC, and per-WBS ΣPV and ΣEV reconcile to WBS BAC, to the cent;
-- every WBS has one row for every month from 1 to its project's horizon (rectangular);
+Structural rules, which any native-format data should meet:
+
+- keys are unique (`project_id`; `project_id`+`wbs_id`; `project_id`+`wbs_id`+`period`; `project_id`+`activity_id`);
+- each project has one root, every element's parent exists, and `parent_wbs_id`, `level` and `is_leaf` agree with the dotted id;
+- parent BAC and every parent's period values equal the sum of their children's, root BAC equals project BAC, and cumulative values are running sums, to the cent;
+- every element has one row for every period from 1 to its project's horizon (rectangular);
+- activities sit on leaf elements inside the baseline, and every dependency joins existing activities and is met by the baseline dates.
+
+Synthetic-only rules, on the leaf elements, which hold because every simulated history runs to completion:
+
+- ΣPV and ΣEV reconcile to the element's BAC to the cent;
 - PV is zero after the planned duration; PV, EV and AC are non-negative;
-- a project that runs past its baseline ends on a month that earned value.
+- a project that runs past its baseline ends on a period that earned value.
 
 ## How the simulation works
 
@@ -99,6 +119,7 @@ The simulation is split so a reader can follow one idea at a time. Every concept
 5. **Dynamic reporting horizon.** The engine determines the month in which the last EV is earned, then reports through `max(planned duration, final EV month)`. PV stays on the baseline and is zero afterward; EV and AC continue past month 60 when execution requires it, so late projects genuinely run long and every WBS reaches 100% EV. There is no horizon input.
 6. **Cost.** AC follows the *resource* curve at actual progress × the WP cost factor × a project-wide monthly effect (drift, noise and sparse cost shocks shared by all WBS elements) × the recovery premium, plus occasional cost-only rework (AC rises, EV does not).
 7. **Rounding.** Monthly values are rounded to cents and the residual is applied to the last non-zero month so PV and EV reconcile exactly.
+8. **Native format.** The simulated WBS elements become the leaves of a dotted WBS tree whose shape is drawn from its own random stream, so the tree never moves the amounts. Parents and cumulative values are summed in integer cents. Each latent work package is published as a baseline activity, and its FS predecessor as a dependency.
 
 ### Reproducibility
 
@@ -118,23 +139,42 @@ All assumptions live in `synthetic_evm/config.py`; the engine only converts them
 | Cost level, volatility, shocks, rework, recovery premium | the other `ScenarioConfig` fields (documented on the class) |
 | How much of each WBS is FS-linked | `WBS_LOGIC_PROFILES` (`weight` is the archetype mix, `link_probability` the per-WP link chance) |
 | Add a scenario | add a `ScenarioConfig` entry to `SCENARIOS` |
+| Any other number the engine draws with (BAC split concentrations, WBS window spread, WP count formula, curve shapes, EVT mix, `g(t)` caps and rates, cost noise and shock lengths, FS predecessor preference) | the matching group of `GeneratorSettings`; pass it as `generate_portfolio(settings=...)` (see [Settings files](#settings-files)) |
+
+### Settings files
+
+`DEFAULT_SETTINGS` (a `GeneratorSettings`) holds every number that shapes a random draw, grouped by mechanism: `partition`, `wbs_windows`, `work_packages`, `spread`, `evt`, `time_warp`, `cost` and `logic`. Each field is documented on its dataclass, and the defaults reproduce the committed sample exactly. To run an experiment without editing the package, keep only the overrides in a TOML file:
+
+```toml
+[cost]
+period_noise_sd = 0.02
+shock_length_range = [1, 4]
+
+[time_warp]
+stall_start_range = [0.10, 0.60]
+```
+
+Read it with `load_settings("experiment.toml")` and pass the result as `settings=`. Unknown groups or fields and out-of-range values raise `ValueError`. `settings_to_dict` returns the full settings as plain data for a run manifest.
 
 `g_tail_scale` is the knob that separates, for example, `combined_overrun` and `schedule_slip` (larger tails) from `ahead_of_plan` and `efficient_execution` (smaller ones).
 
 ## Use from Python
 
 ```python
-from synthetic_evm import generate_portfolio, export_csvs
+from synthetic_evm import export_csvs, generate_portfolio, leaf_periods
 
-data = generate_portfolio(seed=12345)  # also: scenarios=[...], total_bac=, plan_months=, n_wbs=
+data = generate_portfolio(
+    seed=12345
+)  # also: scenarios=[...], total_bac=, plan_months=, n_wbs=, settings=, start_date=
 
-projects = data["projects"]
-wbs_totals = data["wbs_totals"]
-monthly = data["monthly"]
+reports = data["reports"]
 
-# Cumulative S-curves for one project
-p1 = monthly[monthly["project_id"] == "P001"]
-s_curves = p1.groupby("month")[["PV", "EV", "AC"]].sum().cumsum()
+# Cumulative S-curves for one project: its root element "1"
+p1 = reports[(reports["project_id"] == "P001") & (reports["wbs_id"] == "1")]
+s_curves = p1.set_index("period")[["PV_cum", "EV_cum", "AC_cum"]]
+
+# Leaf elements as a long table of incremental values
+leaves = leaf_periods(data)
 
 export_csvs(data, "output")
 ```
@@ -155,9 +195,10 @@ uv run ruff check .   # lint
 
 | Path | Responsibility |
 |---|---|
-| `synthetic_evm/config.py` | Scenario assumptions, WP-duration mix, `g(t)` tail shape, WBS logic mix. Assumptions only — no mechanics. |
+| `synthetic_evm/config.py` | Scenario assumptions, WP-duration mix, `g(t)` tail shape, WBS logic mix, and the engine settings (`GeneratorSettings`, `load_settings`). Assumptions only — no mechanics. |
 | `synthetic_evm/engine.py` | Latent WPs, `g(t)`, FS propagation, and the PV/EV/AC simulation. Never touches the public contract. |
 | `synthetic_evm/generator.py` | Public output assembly, cent reconciliation and `validate_portfolio`. |
+| `synthetic_evm/native.py` | The dotted WBS tree, roll-ups, cumulative values and `leaf_periods`. |
 | `synthetic_evm/io.py` | CSV export only. |
 | `synthetic_evm/charts_workbook.py` | Overwrites the charts workbook's `pCsvPath` Power Query parameter with the path of the CSV just written. |
 | `generate_evm.py` | Thin command-line runner. |
@@ -172,15 +213,15 @@ uv run ruff check .   # lint
 
 ## The pivot demo
 
-`synthetic_evm_output/monthly.xlsx` is an Excel demo built on the sample `monthly` table. A Power Query named `monthly` loads `monthly.csv` into a table on the `monthly` sheet, and `Sheet1` summarizes it: a PivotTable of total AC, PV and EV by month, a `project_id` filter and slicer, and a line PivotChart of the three series.
+`synthetic_evm_output/monthly.xlsx` is an Excel demo built on the sample `monthly` table of schema 0.1, before the native format; its saved data and query still have that layout (`month`, two-digit `wbs_id`, incremental `PV`, `EV`, `AC`), and the CSV it reads is no longer generated. Rebuild its query on `reports.csv` to use it with current runs. A Power Query named `monthly` loads `monthly.csv` into a table on the `monthly` sheet, and `Sheet1` summarizes it: a PivotTable of total AC, PV and EV by month, a `project_id` filter and slicer, and a line PivotChart of the three series.
 
 The query reads the CSV from a fixed path on the machine where the workbook was built, and it types `wbs_id` as a whole number. To refresh the demo against your own copy, open *Data → Queries & Connections*, edit the `monthly` query's `Source` step to point at your `monthly.csv`, set `wbs_id` to Text if you need the leading zero, and choose *Refresh All*.
 
 ## The charts workbook
 
-`synthetic_evm_output/monthly_charts.xlsx` is the workbook for pivots and charts over `monthly.csv`. It holds one Power Query parameter, `pCsvPath` (text), and nothing else until you build on it: define a query with `Source = Csv.Document(File.Contents(pCsvPath), ...)`, load it, and build the PivotTable and charts on that query.
+`synthetic_evm_output/monthly_charts.xlsx` is the workbook for pivots and charts over `reports.csv`. It holds one Power Query parameter, `pCsvPath` (text), and nothing else until you build on it: define a query with `Source = Csv.Document(File.Contents(pCsvPath), ...)`, load it, and build the PivotTable and charts on that query.
 
-Each run of `generate_evm.py` overwrites `pCsvPath` with the absolute path of the `monthly.csv` it just wrote. Only that parameter changes: queries, pivots and charts are left as they are, and nothing is refreshed, so use *Data → Refresh All* to load the new run. Until a run has replaced it, the parameter holds a placeholder path.
+Each run of `generate_evm.py` overwrites `pCsvPath` with the absolute path of the `reports.csv` it just wrote. Only that parameter changes: queries, pivots and charts are left as they are, and nothing is refreshed, so use *Data → Refresh All* to load the new run. Until a run has replaced it, the parameter holds a placeholder path.
 
 The overwrite drives desktop Excel through `pywin32`, so it runs on Windows with Excel 2016 or later; on Windows, `uv sync` installs `pywin32` for you. Close the workbook in Excel first, or the run reports that it was not updated. On any other platform, or when Excel or `pywin32` is unavailable, the run says the workbook was not updated and carries on: the CSVs are written either way. The workbook is only touched when it sits beside the CSVs the run writes, so `--out some_other_dir` leaves it alone.
 

@@ -297,19 +297,19 @@ def run_cli(monkeypatch, *args: str) -> None:
 def test_the_cli_updates_the_charts_workbook_for_the_csv_it_wrote(monkeypatch, capsys, tmp_path):
     calls = []
 
-    def fake_update(monthly_csv):
-        calls.append(Path(monthly_csv))
+    def fake_update(reports_csv):
+        calls.append(Path(reports_csv))
         return "stub report"
 
     monkeypatch.setattr(generate_evm, "update_charts_workbook", fake_update)
     run_cli(monkeypatch, "--seed", "3", "--out", str(tmp_path), "--scenarios", "nominal")
 
-    assert calls == [tmp_path / "monthly.csv"]
-    assert "Charts:     stub report" in capsys.readouterr().out
+    assert calls == [tmp_path / "reports.csv"]
+    assert "Charts:       stub report" in capsys.readouterr().out
 
 
 def test_the_cli_says_nothing_about_charts_when_there_is_no_workbook(monkeypatch, capsys, tmp_path):
-    monkeypatch.setattr(generate_evm, "update_charts_workbook", lambda monthly_csv: None)
+    monkeypatch.setattr(generate_evm, "update_charts_workbook", lambda reports_csv: None)
     run_cli(monkeypatch, "--seed", "3", "--out", str(tmp_path), "--scenarios", "nominal")
     assert "Charts:" not in capsys.readouterr().out
 

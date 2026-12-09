@@ -14,7 +14,7 @@ The suite runs in well under a minute. Nothing in it writes into the repository:
 
 ## Principles
 
-1. **Independent oracles.** An expected value comes from a closed form (Beta moments, the Dirichlet concentration formula), a hand-worked example (a half-rate work package takes twice as long), or a recomputation from the public tables (the reporting horizon from the last month with earned value). It is never produced by calling the function under test.
+1. **Independent oracles.** An expected value comes from a closed form (Beta moments, the Dirichlet concentration formula), a hand-worked example (a half-rate work package takes twice as long), or a recomputation from the public tables (the reporting horizon from the last period with earned value). It is never produced by calling the function under test.
 2. **Properties over snapshots.** Most checks assert invariants that must hold for every seed: conservation, monotonicity, ordering. The one snapshot is the committed sample, described below.
 3. **Deterministic.** Every random draw comes from a fixed seed, so a statistical check cannot flake. Tolerances still come from the statistics — five standard errors for a sample mean, margins well inside the observed gap between scenarios — so that a different but legitimate random stream would pass too.
 4. **Checks that can fail.** Validators are tested by corrupting a valid portfolio one way at a time. Non-vacuity guards assert that the interesting branch (an FS push, an extended horizon) actually occurred.
@@ -25,11 +25,12 @@ The suite runs in well under a minute. Nothing in it writes into the repository:
 | Module | Protects | Oracle |
 |---|---|---|
 | `test_config.py` | The assumptions users edit: distributions sum to 1, ranges are ordered, every scenario names exactly the six schedule behaviors, tail scales are ordered as documented. | Direct inspection of `config.py`. |
+| `test_settings.py` | The engine settings: defaults equal the module tables, TOML overrides change only what they name, bad names and values are rejected, a changed setting still validates, the tree setting moves the shape and not the amounts, and no random draw in `engine.py` or `native.py` takes a hard-coded parameter. | Direct inspection; a parse of `engine.py` and `native.py`. |
 | `test_time_warp.py` | The schedule time warp `g(t)` and the right-tailed delay draws. | Hand-worked values; agreement of the forward and inverse functions; Beta moments. |
 | `test_fs_logic.py` | Completion months, Finish-to-Start assignment and propagation, and the FS validator. | Hand-worked chains with a scripted generator; invariants over generated networks; corrupted networks. |
 | `test_planning.py` | BAC partitions, WBS windows, spread profiles, earned-value techniques, work-package plans. | The Dirichlet closed form; structural invariants. |
 | `test_simulation.py` | Monthly PV, EV and AC of a work package, rework, the project-wide cost effect, WBS aggregation. | Hand-worked examples; conservation of value. |
-| `test_generator.py` | The public contract: arguments, schema, whole-cent amounts, the dynamic horizon, determinism, scenario position, scenario semantics. | Recomputation from the public tables; integer-cent arithmetic. |
+| `test_generator.py` | The public contract: arguments, schema, the WBS tree, whole-cent amounts, roll-ups and cumulative values, the dynamic horizon, the baseline activities and dependencies, determinism, scenario position, scenario semantics. | Recomputation from the public tables; integer-cent arithmetic. |
 | `test_validate.py` | Every failure mode of `validate_portfolio`. | A valid portfolio corrupted one way at a time. |
 | `test_io_cli.py` | CSV export, `generate_evm.py` and the `synthetic_evm_generator.py` alias. | Round trips; running the script as a subprocess. |
 | `test_sample_output.py` | The committed sample equals the default-seed run. | Regeneration. |
@@ -56,7 +57,9 @@ The suite runs in well under a minute. Nothing in it writes into the repository:
 
 **Power Query parameter.** The charts workbook's `pCsvPath` is an M expression: a text literal followed by a `meta` record. In an M text literal a double quote is written `""` and `#(` opens an escape sequence, so a literal `#(` is written `#(#)(`. The overwrite is idempotent: it saves only when the value changes, so a run that writes to the same place leaves the workbook untouched, and it always closes the workbook and quits Excel.
 
-**Dynamic horizon.** A project reports through `max(planned duration, month of final EV)`. The suite recomputes that from the public tables alone: the last month with `EV > 0`.
+**Dynamic horizon.** A project reports through `max(planned duration, period of final EV)`. The suite recomputes that from the public tables alone: the last leaf period with `EV > 0`.
+
+**Roll-ups.** Only the leaf WBS elements are simulated. A parent's current-period values and BAC are the sum of its children's, and a cumulative value is the running sum of the current-period values. All three are recomputed in integer cents and must match exactly. A leaf's planned value must fall inside the window of its baseline activities, and every FS successor must start after its predecessor's planned finish.
 
 ## Scenario semantics
 
@@ -72,7 +75,7 @@ uv run python generate_evm.py --seed 20260922 --out synthetic_evm_output
 
 ## Not covered
 
-- The Excel workbooks (`monthly.xlsx`, `EVM Concepts Graphs.xlsx`) are hand-built and are reviewed in [WORKBOOK_REVIEW.md](WORKBOOK_REVIEW.md); the suite does not open them.
+- The Excel workbooks (`monthly.xlsx`, built on the 0.1 layout, and `EVM Concepts Graphs.xlsx`) are hand-built and are reviewed in [WORKBOOK_REVIEW.md](WORKBOOK_REVIEW.md); the suite does not open them.
 - Real Excel. The COM calls behind the charts-workbook overwrite are checked against a fake object model, and `monthly_charts.xlsx` is checked as a zip; opening it in Excel and running the overwrite on Windows are outside the suite.
 - Individual random draws are not pinned, apart from the committed sample.
 - Run time is not measured.
@@ -86,6 +89,7 @@ uv run python generate_evm.py --seed 20260922 --out synthetic_evm_output
 
 ## Changing the model
 
+- **A new tuning number** belongs in a settings group in `config.py` with its default, a docstring entry and a check in `__post_init__`. `test_settings.py` fails if a random draw in `engine.py` takes a literal.
 - **A new schedule behavior** needs a branch in `_g_progress`, `_g_completion_x` and `_choose_g_profile`, an entry in every scenario's `g_probs`, and updates to `G_KINDS` in `tests/helpers.py` and to `KNOWN_ANSWERS` and `PARAM_BOUNDS` in `tests/test_time_warp.py`. `test_config.py` fails until every scenario names exactly the known behaviors.
 - **A new scenario** is picked up by the tests that iterate over `SCENARIOS`. Add it to the semantics checks if its name promises a behavior.
 - **A deliberate change to the default-seed numbers** regenerates the sample in the same commit (command above).
