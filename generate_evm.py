@@ -20,13 +20,13 @@ from __future__ import annotations
 
 import argparse
 
-from synthetic_evm import export_csvs, generate_portfolio
+from synthetic_evm import DEFAULT_SEED, export_csvs, generate_portfolio
 from synthetic_evm.charts_workbook import update_charts_workbook
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Generate synthetic project/WBS/month PV-EV-AC data.")
-    parser.add_argument("--seed", type=int, default=20260922, help="Master random seed.")
+    parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help="Master random seed.")
     parser.add_argument("--out", default="synthetic_evm_output", help="Output directory.")
     parser.add_argument(
         "--scenarios",

@@ -25,9 +25,12 @@ import pandas as pd
 from .config import (
     DEFAULT_N_WBS,
     DEFAULT_PLAN_MONTHS,
+    DEFAULT_SEED,
+    DEFAULT_SETTINGS,
     DEFAULT_TOTAL_BAC,
     PARTITION_METHODS,
     SCENARIOS,
+    GeneratorSettings,
 )
 from .engine import (
     build_wbs_plan,
@@ -39,6 +42,13 @@ from .engine import (
 
 
 PUBLIC_TABLES = ("projects", "wbs_totals", "monthly")
+
+# Money is reported to the cent.
+CENT_DECIMALS = 2
+# A reconciliation residual smaller than half a cent needs no correction.
+HALF_CENT = 0.005
+# Tolerance, in currency units, for the validator's zero and sign checks.
+VALIDATION_TOLERANCE = 0.001
 
 
 def _scenario_rng(seed: int, scenario_name: str) -> np.random.Generator:
@@ -55,9 +65,9 @@ def _scenario_rng(seed: int, scenario_name: str) -> np.random.Generator:
 
 def _round_partition_to_cents(values: np.ndarray, total: float) -> np.ndarray:
     """Round a BAC partition to cents while preserving the exact rounded total."""
-    rounded = np.round(np.asarray(values, dtype=float), 2)
-    correction = round(float(total), 2) - round(float(rounded.sum()), 2)
-    rounded[-1] = round(float(rounded[-1] + correction), 2)
+    rounded = np.round(np.asarray(values, dtype=float), CENT_DECIMALS)
+    correction = round(float(total), CENT_DECIMALS) - round(float(rounded.sum()), CENT_DECIMALS)
+    rounded[-1] = round(float(rounded[-1] + correction), CENT_DECIMALS)
     return rounded
 
 
@@ -67,9 +77,9 @@ def _round_series_to_target(
     last_allowed: int | None = None,
 ) -> np.ndarray:
     """Round incremental dollars to cents and reconcile the resulting sum."""
-    rounded = np.round(np.asarray(values, dtype=float), 2)
-    correction = round(float(target), 2) - round(float(rounded.sum()), 2)
-    if abs(correction) < 0.005:
+    rounded = np.round(np.asarray(values, dtype=float), CENT_DECIMALS)
+    correction = round(float(target), CENT_DECIMALS) - round(float(rounded.sum()), CENT_DECIMALS)
+    if abs(correction) < HALF_CENT:
         return rounded
 
     if last_allowed is None:
@@ -80,16 +90,17 @@ def _round_series_to_target(
     idx = int(candidates[-1]) if len(candidates) else (
         last_allowed if last_allowed is not None else len(rounded) - 1
     )
-    rounded[idx] = round(float(rounded[idx] + correction), 2)
+    rounded[idx] = round(float(rounded[idx] + correction), CENT_DECIMALS)
     return rounded
 
 
 def generate_portfolio(
-    seed: int = 20260922,
+    seed: int = DEFAULT_SEED,
     scenarios: Iterable[str] | None = None,
     total_bac: float = DEFAULT_TOTAL_BAC,
     plan_months: int = DEFAULT_PLAN_MONTHS,
     n_wbs: int = DEFAULT_N_WBS,
+    settings: GeneratorSettings = DEFAULT_SETTINGS,
 ) -> Dict[str, pd.DataFrame]:
     """Generate submission-shaped synthetic EV data.
 
@@ -106,6 +117,10 @@ def generate_portfolio(
         Baseline duration. Default is 60 months.
     n_wbs:
         Number of WBS elements per project. Default is 10.
+    settings:
+        Engine settings (``config.GeneratorSettings``). The default,
+        ``config.DEFAULT_SETTINGS``, reproduces the committed sample; see
+        ``config.load_settings`` to read overrides from TOML.
 
     Reporting horizon
     -----------------
@@ -167,9 +182,9 @@ def generate_portfolio(
         # all of them rather than trusting randomness to be pedagogically useful.
         # The style follows the scenario's position in the run, not its name.
         partition_method = PARTITION_METHODS[(p_idx - 1) % len(PARTITION_METHODS)]
-        raw_wbs_bacs = partition_bac(total_bac, n_wbs, partition_method, rng)
+        raw_wbs_bacs = partition_bac(total_bac, n_wbs, partition_method, rng, settings.partition)
         wbs_bacs = _round_partition_to_cents(raw_wbs_bacs, total_bac)
-        wbs_windows = make_wbs_windows(n_wbs, plan_months, rng)
+        wbs_windows = make_wbs_windows(n_wbs, plan_months, rng, settings.wbs_windows)
         mean_wbs_bac = total_bac / n_wbs
 
         # Phase 1: create the latent WP structures. Because each WP's g(t) is now
@@ -185,12 +200,15 @@ def generate_portfolio(
                     mean_wbs_bac=mean_wbs_bac,
                     cfg=cfg,
                     rng=rng,
+                    settings=settings,
                 )
             )
 
         final_ev_month = max(plan.ev_completion_month for plan in wbs_plans)
         report_months = max(int(plan_months), int(final_ev_month))
-        project_period_cost_effect = make_period_cost_effects(report_months, cfg, rng)
+        project_period_cost_effect = make_period_cost_effects(
+            report_months, cfg, rng, settings.cost
+        )
 
         project_rows.append(
             {
@@ -198,7 +216,7 @@ def generate_portfolio(
                 "scenario": scenario_name,
                 "seed": int(seed),
                 "wbs_partition": partition_method,
-                "BAC": round(float(total_bac), 2),
+                "BAC": round(float(total_bac), CENT_DECIMALS),
                 "planned_duration_months": int(plan_months),
             }
         )
@@ -213,6 +231,7 @@ def generate_portfolio(
                 cfg=cfg,
                 project_period_cost_effect=project_period_cost_effect,
                 rng=rng,
+                settings=settings,
             )
 
             # PV reconciles to WBS BAC and any penny correction stays within PMB.
@@ -221,13 +240,13 @@ def generate_portfolio(
             # The dynamic horizon guarantees the WBS has finished earning value,
             # so EV also reconciles to BAC instead of being arbitrarily truncated.
             ev = _round_series_to_target(sim.ev, float(wbs_bac))
-            ac = np.round(sim.ac, 2)
+            ac = np.round(sim.ac, CENT_DECIMALS)
 
             wbs_rows.append(
                 {
                     "project_id": project_id,
                     "wbs_id": wbs_id,
-                    "BAC": round(float(wbs_bac), 2),
+                    "BAC": round(float(wbs_bac), CENT_DECIMALS),
                 }
             )
 
@@ -271,8 +290,8 @@ def validate_portfolio(data: Mapping[str, pd.DataFrame]) -> None:
         raise AssertionError("project_id/wbs_id/month must be unique in monthly.")
 
     # Every project's WBS BACs must reconcile to its project BAC to the cent.
-    wbs_sum = wbs_totals.groupby("project_id")["BAC"].sum().round(2)
-    project_bac = projects.set_index("project_id")["BAC"].round(2)
+    wbs_sum = wbs_totals.groupby("project_id")["BAC"].sum().round(CENT_DECIMALS)
+    project_bac = projects.set_index("project_id")["BAC"].round(CENT_DECIMALS)
     if not wbs_sum.equals(project_bac.loc[wbs_sum.index]):
         raise AssertionError("WBS BAC does not reconcile to project BAC.")
 
@@ -288,8 +307,8 @@ def validate_portfolio(data: Mapping[str, pd.DataFrame]) -> None:
             raise AssertionError("Monthly table is not rectangular within each project.")
 
     # Planned value must reconcile to WBS BAC and stop after the planned finish.
-    pv_sum = monthly.groupby(["project_id", "wbs_id"])["PV"].sum().round(2)
-    wbs_bac = wbs_totals.set_index(["project_id", "wbs_id"])["BAC"].round(2)
+    pv_sum = monthly.groupby(["project_id", "wbs_id"])["PV"].sum().round(CENT_DECIMALS)
+    wbs_bac = wbs_totals.set_index(["project_id", "wbs_id"])["BAC"].round(CENT_DECIMALS)
     if not pv_sum.equals(wbs_bac.loc[pv_sum.index]):
         raise AssertionError("Incremental PV does not reconcile to WBS BAC.")
 
@@ -303,14 +322,14 @@ def validate_portfolio(data: Mapping[str, pd.DataFrame]) -> None:
             (monthly["project_id"] == project_id) & (monthly["month"] > int(finish_month)),
             "PV",
         ]
-        if not np.allclose(late_pv.to_numpy(), 0.0, rtol=0.0, atol=0.001):
+        if not np.allclose(late_pv.to_numpy(), 0.0, rtol=0.0, atol=VALIDATION_TOLERANCE):
             raise AssertionError("PV exists after the planned project duration.")
 
-    if (monthly[["PV", "EV", "AC"]] < -0.001).any().any():
+    if (monthly[["PV", "EV", "AC"]] < -VALIDATION_TOLERANCE).any().any():
         raise AssertionError("PV, EV, and AC must be non-negative.")
 
     # Dynamic reporting means every WBS is complete by its project's final row.
-    ev_sum = monthly.groupby(["project_id", "wbs_id"])["EV"].sum().round(2)
+    ev_sum = monthly.groupby(["project_id", "wbs_id"])["EV"].sum().round(CENT_DECIMALS)
     if not ev_sum.equals(wbs_bac.loc[ev_sum.index]):
         raise AssertionError("EV does not reconcile to WBS BAC at the dynamic horizon.")
 

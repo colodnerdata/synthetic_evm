@@ -118,6 +118,22 @@ All assumptions live in `synthetic_evm/config.py`; the engine only converts them
 | Cost level, volatility, shocks, rework, recovery premium | the other `ScenarioConfig` fields (documented on the class) |
 | How much of each WBS is FS-linked | `WBS_LOGIC_PROFILES` (`weight` is the archetype mix, `link_probability` the per-WP link chance) |
 | Add a scenario | add a `ScenarioConfig` entry to `SCENARIOS` |
+| Any other number the engine draws with (BAC split concentrations, WBS window spread, WP count formula, curve shapes, EVT mix, `g(t)` caps and rates, cost noise and shock lengths, FS predecessor preference) | the matching group of `GeneratorSettings`; pass it as `generate_portfolio(settings=...)` (see [Settings files](#settings-files)) |
+
+### Settings files
+
+`DEFAULT_SETTINGS` (a `GeneratorSettings`) holds every number that shapes a random draw, grouped by mechanism: `partition`, `wbs_windows`, `work_packages`, `spread`, `evt`, `time_warp`, `cost` and `logic`. Each field is documented on its dataclass, and the defaults reproduce the committed sample exactly. To run an experiment without editing the package, keep only the overrides in a TOML file:
+
+```toml
+[cost]
+period_noise_sd = 0.02
+shock_length_range = [1, 4]
+
+[time_warp]
+stall_start_range = [0.10, 0.60]
+```
+
+Read it with `load_settings("experiment.toml")` and pass the result as `settings=`. Unknown groups or fields and out-of-range values raise `ValueError`. `settings_to_dict` returns the full settings as plain data for a run manifest.
 
 `g_tail_scale` is the knob that separates, for example, `combined_overrun` and `schedule_slip` (larger tails) from `ahead_of_plan` and `efficient_execution` (smaller ones).
 
@@ -126,7 +142,7 @@ All assumptions live in `synthetic_evm/config.py`; the engine only converts them
 ```python
 from synthetic_evm import generate_portfolio, export_csvs
 
-data = generate_portfolio(seed=12345)  # also: scenarios=[...], total_bac=, plan_months=, n_wbs=
+data = generate_portfolio(seed=12345)  # also: scenarios=[...], total_bac=, plan_months=, n_wbs=, settings=
 
 projects = data["projects"]
 wbs_totals = data["wbs_totals"]
@@ -155,7 +171,7 @@ uv run ruff check .   # lint
 
 | Path | Responsibility |
 |---|---|
-| `synthetic_evm/config.py` | Scenario assumptions, WP-duration mix, `g(t)` tail shape, WBS logic mix. Assumptions only — no mechanics. |
+| `synthetic_evm/config.py` | Scenario assumptions, WP-duration mix, `g(t)` tail shape, WBS logic mix, and the engine settings (`GeneratorSettings`, `load_settings`). Assumptions only — no mechanics. |
 | `synthetic_evm/engine.py` | Latent WPs, `g(t)`, FS propagation, and the PV/EV/AC simulation. Never touches the public contract. |
 | `synthetic_evm/generator.py` | Public output assembly, cent reconciliation and `validate_portfolio`. |
 | `synthetic_evm/io.py` | CSV export only. |

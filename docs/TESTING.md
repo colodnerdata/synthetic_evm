@@ -25,6 +25,7 @@ The suite runs in well under a minute. Nothing in it writes into the repository:
 | Module | Protects | Oracle |
 |---|---|---|
 | `test_config.py` | The assumptions users edit: distributions sum to 1, ranges are ordered, every scenario names exactly the six schedule behaviors, tail scales are ordered as documented. | Direct inspection of `config.py`. |
+| `test_settings.py` | The engine settings: defaults equal the module tables, TOML overrides change only what they name, bad names and values are rejected, a changed setting still validates, and no random draw in `engine.py` takes a hard-coded parameter. | Direct inspection; a parse of `engine.py`. |
 | `test_time_warp.py` | The schedule time warp `g(t)` and the right-tailed delay draws. | Hand-worked values; agreement of the forward and inverse functions; Beta moments. |
 | `test_fs_logic.py` | Completion months, Finish-to-Start assignment and propagation, and the FS validator. | Hand-worked chains with a scripted generator; invariants over generated networks; corrupted networks. |
 | `test_planning.py` | BAC partitions, WBS windows, spread profiles, earned-value techniques, work-package plans. | The Dirichlet closed form; structural invariants. |
@@ -86,6 +87,7 @@ uv run python generate_evm.py --seed 20260922 --out synthetic_evm_output
 
 ## Changing the model
 
+- **A new tuning number** belongs in a settings group in `config.py` with its default, a docstring entry and a check in `__post_init__`. `test_settings.py` fails if a random draw in `engine.py` takes a literal.
 - **A new schedule behavior** needs a branch in `_g_progress`, `_g_completion_x` and `_choose_g_profile`, an entry in every scenario's `g_probs`, and updates to `G_KINDS` in `tests/helpers.py` and to `KNOWN_ANSWERS` and `PARAM_BOUNDS` in `tests/test_time_warp.py`. `test_config.py` fails until every scenario names exactly the known behaviors.
 - **A new scenario** is picked up by the tests that iterate over `SCENARIOS`. Add it to the semantics checks if its name promises a behavior.
 - **A deliberate change to the default-seed numbers** regenerates the sample in the same commit (command above).
