@@ -13,12 +13,14 @@ import dataclasses
 import json
 from pathlib import Path
 
+import pandas as pd
 import pytest
 
 from synthetic_evm import (
     DEFAULT_SETTINGS,
     GeneratorSettings,
     generate_portfolio,
+    leaf_periods,
     load_settings,
     settings_from_mapping,
     settings_to_dict,
@@ -26,7 +28,9 @@ from synthetic_evm import (
 )
 from synthetic_evm import config
 
-ENGINE = Path(config.__file__).with_name("engine.py")
+DRAWING_MODULES = [
+    Path(config.__file__).with_name(name) for name in ("engine.py", "native.py")
+]
 DRAW_METHODS = {"uniform", "integers", "normal", "beta", "dirichlet", "poisson", "choice", "random"}
 
 
@@ -80,6 +84,7 @@ def test_toml_overrides_replace_only_the_named_fields(tmp_path):
         ({"partition": {"dominant_share_range": [0.4, 1.2]}}, "below 1"),
         ({"time_warp": {"tail_caps": {"minor_delay": 0.5}}}, "must name exactly"),
         ({"logic": {"predecessor_gap_scale_months": 0}}, "positive"),
+        ({"wbs_tree": {"group_count_range": [0, 3]}}, "group_count_range"),
     ],
 )
 def test_invalid_overrides_are_rejected_with_a_named_reason(overrides, message):
@@ -94,8 +99,21 @@ def test_a_changed_setting_changes_the_data_and_still_validates():
 
     validate_portfolio(changed)
     # PV and EV do not depend on cost noise; AC does.
-    assert base["monthly"]["PV"].equals(changed["monthly"]["PV"])
-    assert not base["monthly"]["AC"].equals(changed["monthly"]["AC"])
+    assert base["reports"]["PV_cur"].equals(changed["reports"]["PV_cur"])
+    assert not base["reports"]["AC_cur"].equals(changed["reports"]["AC_cur"])
+
+
+def test_the_tree_setting_changes_the_shape_but_not_the_leaf_amounts():
+    flat = settings_from_mapping({"wbs_tree": {"group_count_range": [1, 1]}})
+    base = generate_portfolio(scenarios=["nominal"])
+    changed = generate_portfolio(scenarios=["nominal"], settings=flat)
+
+    assert (changed["wbs"]["level"] == 2).sum() == 1
+    assert not base["wbs"]["wbs_id"].equals(changed["wbs"]["wbs_id"])
+    columns = ["period", "PV", "EV", "AC"]
+    pd.testing.assert_frame_equal(
+        leaf_periods(base)[columns], leaf_periods(changed)[columns]
+    )
 
 
 def test_settings_export_as_plain_json():
@@ -105,13 +123,14 @@ def test_settings_export_as_plain_json():
     assert settings_from_mapping(exported) == DEFAULT_SETTINGS
 
 
-def test_engine_draws_take_no_hard_coded_parameters():
+@pytest.mark.parametrize("module", DRAWING_MODULES, ids=lambda path: path.name)
+def test_draws_take_no_hard_coded_parameters(module):
     """Every argument of a random draw comes from settings or the scenario, not a literal.
 
     Zero is allowed: it is a structural value (a normal's mean, a zero-based
     index), not a tuning choice.
     """
-    tree = ast.parse(ENGINE.read_text(encoding="utf-8"))
+    tree = ast.parse(module.read_text(encoding="utf-8"))
     offenders = []
     for node in ast.walk(tree):
         if not (

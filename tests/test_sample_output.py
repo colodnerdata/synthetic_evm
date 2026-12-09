@@ -13,14 +13,22 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
+from synthetic_evm.generator import PUBLIC_TABLES
 from tests.helpers import DEFAULT_SEED
 
 SAMPLE = Path(__file__).resolve().parents[1] / "synthetic_evm_output"
 REGENERATE = f"uv run python generate_evm.py --seed {DEFAULT_SEED} --out synthetic_evm_output"
-TEXT_COLUMNS = {"project_id": str, "wbs_id": str, "scenario": str, "wbs_partition": str}
+TEXT_COLUMNS = {
+    "project_id": str,
+    "wbs_id": str,
+    "parent_wbs_id": str,
+    "scenario": str,
+    "wbs_partition": str,
+    "schema_version": str,
+}
 
 
-@pytest.mark.parametrize("table", ["projects", "wbs_totals", "monthly"])
+@pytest.mark.parametrize("table", PUBLIC_TABLES)
 def test_the_committed_sample_matches_a_fresh_default_seed_run(table, default_portfolio):
     path = SAMPLE / f"{table}.csv"
 

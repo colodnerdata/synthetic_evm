@@ -296,6 +296,11 @@ SCENARIOS = {
 # ``generate_portfolio`` and ``generate_evm.py`` default to it.
 DEFAULT_SEED = 20260922
 
+# First day of every project's first reporting period (the start of a federal
+# fiscal year). Periods are calendar months; each period ends on its month's
+# last day.
+DEFAULT_START_DATE = "2025-10-01"
+
 
 # ---------------------------------------------------------------------------
 # Engine settings
@@ -359,6 +364,26 @@ class PartitionSettings:
             raise ValueError("dominant_share_range must stay below 1")
         if self.dominant_rest_concentration <= 0:
             raise ValueError("dominant_rest_concentration must be positive")
+
+
+@dataclass(frozen=True)
+class WbsTreeSettings:
+    """Shape of the dotted WBS tree around the simulated leaf elements (``native.build_leaf_ids``).
+
+    The project root is ``1``; its children (level 2) group the simulated
+    elements, which become level-3 leaves.
+
+    Attributes
+    ----------
+    group_count_range : tuple of int
+        Inclusive bounds on the number of level-2 elements (capped at the
+        number of leaves).
+    """
+
+    group_count_range: Tuple[int, int] = (2, 4)
+
+    def __post_init__(self) -> None:
+        _check_range("group_count_range", self.group_count_range, minimum=1)
 
 
 @dataclass(frozen=True)
@@ -686,6 +711,7 @@ class GeneratorSettings:
     """
 
     partition: PartitionSettings = field(default_factory=PartitionSettings)
+    wbs_tree: WbsTreeSettings = field(default_factory=WbsTreeSettings)
     wbs_windows: WbsWindowSettings = field(default_factory=WbsWindowSettings)
     work_packages: WorkPackageSettings = field(default_factory=WorkPackageSettings)
     spread: SpreadSettings = field(default_factory=SpreadSettings)
