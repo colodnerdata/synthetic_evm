@@ -28,23 +28,29 @@ def run_cli(monkeypatch, *args: str) -> None:
 # --- export_csvs ----------------------------------------------------------------
 
 
-def test_export_writes_the_three_tables_and_they_round_trip(default_portfolio, tmp_path):
+def test_export_writes_the_public_tables_and_they_round_trip(default_portfolio, tmp_path):
     out = tmp_path / "nested" / "out"  # created on demand
     paths = export_csvs(default_portfolio, out)
 
-    assert list(paths) == list(OUTPUT_ORDER) == ["projects", "wbs_totals", "monthly"]
+    assert list(paths) == list(OUTPUT_ORDER) == [
+        "projects",
+        "wbs",
+        "reports",
+        "activities",
+        "dependencies",
+    ]
     for name, path in paths.items():
         assert path == out / f"{name}.csv" and path.exists()
-        back = pd.read_csv(path, dtype={"project_id": str, "wbs_id": str})
+        back = pd.read_csv(path, dtype={"project_id": str, "wbs_id": str, "parent_wbs_id": str})
         pd.testing.assert_frame_equal(
             back, default_portfolio[name], check_dtype=False, atol=0.005, rtol=0
         )
 
 
 def test_export_formats_ids_as_text_and_amounts_to_the_cent(default_portfolio, tmp_path):
-    lines = export_csvs(default_portfolio, tmp_path)["monthly"].read_text("utf-8").splitlines()
-    assert lines[0] == "project_id,wbs_id,month,PV,EV,AC"
-    row = re.compile(r"P\d{3},\d{2},\d+,\d+\.\d{2},\d+\.\d{2},\d+\.\d{2}")
+    lines = export_csvs(default_portfolio, tmp_path)["reports"].read_text("utf-8").splitlines()
+    assert lines[0] == "project_id,wbs_id,period,period_end,PV_cur,EV_cur,AC_cur,PV_cum,EV_cum,AC_cum"
+    row = re.compile(r"P\d{3},1(\.\d+)*,\d+,\d{4}-\d{2}-\d{2}(,\d+\.\d{2}){6}")
     assert all(row.fullmatch(line) for line in lines[1:])
 
 
@@ -52,8 +58,10 @@ def test_export_prefix_names_the_files(default_portfolio, tmp_path):
     paths = export_csvs(default_portfolio, tmp_path, prefix="run1_")
     assert [p.name for p in paths.values()] == [
         "run1_projects.csv",
-        "run1_wbs_totals.csv",
-        "run1_monthly.csv",
+        "run1_wbs.csv",
+        "run1_reports.csv",
+        "run1_activities.csv",
+        "run1_dependencies.csv",
     ]
 
 
@@ -73,7 +81,7 @@ def test_cli_defaults_to_the_documented_seed_and_output_directory(monkeypatch, c
     monkeypatch.chdir(tmp_path)
     run_cli(monkeypatch, "--scenarios", "nominal")
     assert f"seed {DEFAULT_SEED}" in capsys.readouterr().out
-    assert (tmp_path / "synthetic_evm_output" / "monthly.csv").exists()
+    assert (tmp_path / "synthetic_evm_output" / "reports.csv").exists()
 
 
 def test_cli_rejects_a_scenarios_option_with_no_names(monkeypatch, capsys, tmp_path):
@@ -110,4 +118,10 @@ def test_the_alias_module_writes_the_default_sample_when_run(monkeypatch, tmp_pa
     monkeypatch.chdir(tmp_path)  # it writes relative to the working directory
     runpy.run_path(str(ROOT / "synthetic_evm_generator.py"), run_name="__main__")
     written = sorted(p.name for p in (tmp_path / "synthetic_evm_output").iterdir())
-    assert written == ["monthly.csv", "projects.csv", "wbs_totals.csv"]
+    assert written == [
+        "activities.csv",
+        "dependencies.csv",
+        "projects.csv",
+        "reports.csv",
+        "wbs.csv",
+    ]

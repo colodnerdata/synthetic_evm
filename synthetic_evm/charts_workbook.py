@@ -1,4 +1,4 @@
-"""Keep the charts workbook's Power Query parameter pointed at the latest ``monthly.csv``.
+"""Keep the charts workbook's Power Query parameter pointed at the latest ``reports.csv``.
 
 ``monthly_charts.xlsx`` holds one Power Query *parameter*, ``pCsvPath`` (text). A query built on
 ``File.Contents(pCsvPath)``, and the pivot and charts built on that query, read whatever path the parameter
@@ -115,18 +115,18 @@ def set_csv_path_parameter(
 
 
 def update_charts_workbook(
-    monthly_csv: str | Path,
+    reports_csv: str | Path,
     *,
     platform: str = sys.platform,
     dispatch_excel: Callable[[], Any] = _dispatch_excel,
 ) -> str | None:
-    """Point the charts workbook beside ``monthly_csv`` at that file; return a one-line report.
+    """Point the charts workbook beside ``reports_csv`` at that file; return a one-line report.
 
     Returns ``None`` when there is no ``monthly_charts.xlsx`` beside the CSV, so a run that writes somewhere
     else never touches the workbook. Otherwise the report says what happened: updated, already current, or why
     nothing was updated. Nothing that goes wrong with Excel raises, because the CSVs are already written.
     """
-    csv_path = Path(monthly_csv).resolve()
+    csv_path = Path(reports_csv).resolve()
     workbook = csv_path.parent / CHARTS_WORKBOOK_NAME
     if not workbook.exists():
         return None

@@ -5,7 +5,7 @@ from __future__ import annotations
 import pandas as pd
 import pytest
 
-from synthetic_evm import generate_portfolio
+from synthetic_evm import generate_portfolio, leaf_periods
 from tests.helpers import DEFAULT_SEED
 
 SWEEP_SEEDS = range(12)
@@ -28,14 +28,14 @@ def seed_sweep() -> pd.DataFrame:
     """Project-level outcomes for every scenario over several seeds.
 
     Columns: ``scenario``, ``cpi`` (total EV / total AC) and ``horizon``
-    (reporting months).
+    (reporting periods).
     """
     rows = []
     for seed in SWEEP_SEEDS:
         data = generate_portfolio(seed=seed)
-        monthly = data["monthly"]
-        totals = monthly.groupby("project_id")[["EV", "AC"]].sum()
-        horizon = monthly.groupby("project_id")["month"].max()
+        leaves = leaf_periods(data)
+        totals = leaves.groupby("project_id")[["EV", "AC"]].sum()
+        horizon = leaves.groupby("project_id")["period"].max()
         scenario = data["projects"].set_index("project_id")["scenario"]
         for project_id in totals.index:
             rows.append(

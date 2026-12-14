@@ -39,6 +39,7 @@ DOCUMENTED_API = (
     "generate_portfolio",
     "validate_portfolio",
     "export_csvs",
+    "leaf_periods",
     "partition_bac",
     "make_wbs_windows",
 )
@@ -119,7 +120,7 @@ def test_the_readme_python_example_runs(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)  # the example exports to ./output
     for code in blocks:
         exec(compile(code, "README.md", "exec"), {"__name__": "readme_example"})
-    assert (tmp_path / "output" / "monthly.csv").exists()
+    assert (tmp_path / "output" / "reports.csv").exists()
 
 
 def test_the_readme_documents_exactly_the_cli_options():
