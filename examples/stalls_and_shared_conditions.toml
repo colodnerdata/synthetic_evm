@@ -1,0 +1,33 @@
+# Work packages that stall, crews that cost money while they wait, stretches in
+# which a whole project slows down, and schedule links between WBS elements.
+#
+# These are invented settings, not calibrated to real projects. To test one
+# mechanism alone, keep [wbs_windows] and [work_packages] and one of the groups
+# below them.
+
+[wbs_windows]
+# Short elements spread over most of the baseline, so that a few WPs fill each
+# one without long planned gaps to absorb a delay.
+start_spread_fraction = 0.8
+span_months_range = [5, 14]
+
+[work_packages]
+# Few WPs per element, so one WP's stall shows in the element's monthly report.
+count_base = 0.5
+count_scale = 1.5
+count_noise_sd = 0.7
+count_range = [1, 4]
+
+[cost]
+# Between a tenth and a third of a WP's budget pays for a crew kept on the job.
+standing_share_range = [0.10, 0.35]
+
+[project_pace]
+# About one slowdown every two years, two to six months long.
+events_per_year = 0.5
+length_months_range = [2, 6]
+pace_range = [0.0, 0.7]
+
+[logic]
+# About a third of the WPs also wait for work in another element.
+cross_wbs_link_probability = 0.35

@@ -111,6 +111,10 @@ def test_toml_overrides_replace_only_the_named_fields(tmp_path):
         ({"partition": {"concentration": {"balanced": 10.0}}}, "must name exactly"),
         ({"partition": {"concentration": {"balanced": 1, "moderat": 1, "concentrated": 1}}}, "must name exactly"),
         ({"work_packages": {"duration_months": [1.9], "duration_probs": [1.0]}}, "whole months"),
+        ({"cost": {"standing_share_range": [0.1, 1.2]}}, "standing_share_range"),
+        ({"project_pace": {"events_per_year": -1}}, "events_per_year"),
+        ({"project_pace": {"pace_range": [0.5, 1.5]}}, "pace_range"),
+        ({"logic": {"cross_wbs_link_probability": 1.5}}, "cross_wbs_link_probability"),
         ({"work_packages": {"duration_months": [3, 6], "duration_probs": [1, 1]}}, "sum to 1"),
     ],
 )
