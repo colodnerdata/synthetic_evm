@@ -427,9 +427,11 @@ def test_a_scenarios_random_stream_depends_only_on_the_seed_and_its_name():
 
 
 def test_the_tree_shape_has_its_own_random_stream():
-    tree = generator._tree_rng(7, "nominal").random(5)
-    np.testing.assert_array_equal(tree, generator._tree_rng(7, "nominal").random(5))
-    assert not np.array_equal(tree, _stream(7, "nominal"))
+    def tree() -> np.ndarray:
+        return generator._scenario_rng(7, "nominal", generator.TREE_STREAM_KEY).random(5)
+
+    np.testing.assert_array_equal(tree(), tree())
+    assert not np.array_equal(tree(), _stream(7, "nominal"))
 
 
 def test_scenarios_that_follow_a_scenario_do_not_influence_it():

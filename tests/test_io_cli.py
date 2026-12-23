@@ -84,6 +84,16 @@ def test_cli_defaults_to_the_documented_seed_and_output_directory(monkeypatch, c
     assert (tmp_path / "synthetic_evm_output" / "reports.csv").exists()
 
 
+def test_cli_reads_settings_and_repeats_scenarios(monkeypatch, capsys, tmp_path):
+    example = ROOT / "examples" / "stalls_and_shared_conditions.toml"
+    options = ["--seed", "3", "--scenarios", "nominal", "--projects-per-scenario", "2"]
+    run_cli(monkeypatch, *options, "--out", str(tmp_path / "plain"))
+    run_cli(monkeypatch, *options, "--out", str(tmp_path / "set"), "--settings", str(example))
+    assert "Generated 2 projects with seed 3." in capsys.readouterr().out
+    plain, changed = (pd.read_csv(tmp_path / run / "activities.csv") for run in ("plain", "set"))
+    assert len(changed) < len(plain)  # the example has fewer work packages per element
+
+
 def test_cli_rejects_a_scenarios_option_with_no_names(monkeypatch, capsys, tmp_path):
     with pytest.raises(SystemExit) as exit_info:
         run_cli(monkeypatch, "--out", str(tmp_path), "--scenarios")
