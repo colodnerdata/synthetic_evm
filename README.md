@@ -1,12 +1,12 @@
 # Synthetic EVM Generator
 
-Synthetic **PV, EV and AC** data for earned value management (EVM) analysis, teaching and tooling, in the native shape of a contractor's EVM submission: a dotted WBS tree reported at every level, each month, with current-period and cumulative values, plus the baseline schedule's activities and dependencies. Each run simulates a portfolio of $100M, 60-month projects, one per configured scenario. How the work was actually executed (time warps, cost factors, rework) stays **latent**: the output contains only what a program office would actually receive.
+Synthetic **PV, EV and AC** data for earned value management (EVM) analysis, teaching and tooling, in the native shape of a contractor's EVM submission: a dotted WBS tree reported at every level, each month, with current-period and cumulative values, plus the baseline schedule's activities and dependencies. Each run simulates a portfolio of $100M, 60-month projects, one or more per configured scenario. How the work was actually executed (time warps, cost factors, rework) stays **latent**: the output contains only what a program office would actually receive.
 
 The generator is seeded and deterministic: the same seed and settings reproduce every number.
 
 ## Getting started
 
-Everything runs through [uv](https://docs.astral.sh/uv/), which installs Python 3.13 (see `.python-version`) and the dependencies pinned in `uv.lock` (`numpy`, `pandas`).
+Everything runs through [uv](https://docs.astral.sh/uv/), which installs Python 3.13 (see `.python-version`; 3.12 and later work) and the dependencies pinned in `uv.lock` (`numpy`, `pandas`).
 
 ```bash
 uv sync
@@ -20,6 +20,8 @@ The runner prints the project count and the range of dynamic reporting horizons,
 | `--seed` | `20260922` | Master random seed. Change it for a new portfolio with the same statistical assumptions. |
 | `--out` | `synthetic_evm_output` | Output directory (created if missing). |
 | `--scenarios` | all | Space-separated scenario names, e.g. `--scenarios nominal combined_overrun`. |
+| `--projects-per-scenario` | `1` | Independent projects drawn from each scenario. Raising it adds projects after the existing ones and changes none of them. |
+| `--settings` | none | TOML file of engine settings to override; see [Settings files](#settings-files). |
 
 `synthetic_evm_output/` is a committed sample generated with the default seed (`uv run python generate_evm.py`), so you can inspect the shape of the data without running anything. Generated CSVs elsewhere are gitignored.
 
@@ -42,11 +44,11 @@ Five tables, schema version `0.2.0` (stored in `projects.schema_version`). Money
 
 ### `projects`
 
-One row per project (one project per scenario).
+One row per project.
 
 | Column | Meaning |
 |---|---|
-| `project_id` | `P001`, `P002`, … in scenario order. |
+| `project_id` | `P001`, `P002`, … in scenario order, then the second project of each scenario, and so on. |
 | `scenario` | Scenario name from `config.SCENARIOS`. |
 | `seed` | The master seed of the run. |
 | `wbs_partition` | How BAC was split across WBS elements: `balanced`, `moderate`, `concentrated` or `dominant_wbs`. Cycled by project so a default run shows all four. |
@@ -121,9 +123,29 @@ The simulation is split so a reader can follow one idea at a time. Every concept
 7. **Rounding.** Monthly values are rounded to cents and the residual is applied to the last non-zero month so PV and EV reconcile exactly.
 8. **Native format.** The simulated WBS elements become the leaves of a dotted WBS tree whose shape is drawn from its own random stream, so the tree never moves the amounts. Parents and cumulative values are summed in integer cents. Each latent work package is published as a baseline activity, and its FS predecessor as a dependency.
 
+### Optional conditions
+
+Three project-level conditions are off by default, so the default output has none of them. Each draws from its own random stream, so switching one on moves no other draw.
+
+| Condition | What happens | Turn it on with |
+|---|---|---|
+| Standing cost | Part of a WP's budget pays for a crew that stays on the job. It accrues every month the WP is open, so a stalled month still costs money and a late WP costs more. LOE has none. | `cost.standing_share_range` |
+| Project-wide slowdowns | For a few months at a time, all of a project's work moves at a fraction of its usual pace, so its WBS elements fall behind together. LOE is unaffected. | `project_pace.events_per_year` |
+| Links between WBS elements | A WP can also wait for a WP in another element. The links appear in `dependencies`; the baseline never moves. | `logic.cross_wbs_link_probability` |
+
+[`examples/stalls_and_shared_conditions.toml`](examples/stalls_and_shared_conditions.toml) turns on all three, with fewer WPs per element so that one WP's stall is visible in the element's monthly report:
+
+```bash
+uv run python generate_evm.py --projects-per-scenario 3 --settings examples/stalls_and_shared_conditions.toml --out output
+```
+
+Its values are invented, not calibrated to real projects.
+
+A month with cost and no earned value is not always a stall: a weighted-milestone or 0/100 WP spends while it works and earns only at its milestone. To see standing cost by itself, also set `evt.longer_probs`, `evt.two_month_probs` and `evt.one_month_probs` to percent complete and LOE only.
+
 ### Reproducibility
 
-Each scenario draws from its own generator seeded by `(master seed, CRC32 of the scenario name)`, so other scenarios never change its random draws. Its position in the run still matters: `project_id` and the BAC-partition style are both assigned by position (the four styles cycle in order), so a scenario reproduces exactly when it keeps its position and changes when it moves. Within a scenario, the order of random draws is part of the contract: adding or reordering a draw in the engine alters every dataset generated from the same seed.
+Each scenario draws from its own generator seeded by `(master seed, CRC32 of the scenario name)`, extended by the project's number within the scenario after the first, so other scenarios never change its random draws. Its position in the run still matters: `project_id` and the BAC-partition style are both assigned by position (the four styles cycle in order, and move on by one for each further project of a scenario), so a scenario reproduces exactly when it keeps its position and changes when it moves. Within a scenario, the order of random draws is part of the contract: adding or reordering a draw in the engine alters every dataset generated from the same seed.
 
 ## Tuning the assumptions
 
@@ -143,7 +165,7 @@ All assumptions live in `synthetic_evm/config.py`; the engine only converts them
 
 ### Settings files
 
-`DEFAULT_SETTINGS` (a `GeneratorSettings`) holds every number that shapes a random draw, grouped by mechanism: `partition`, `wbs_windows`, `work_packages`, `spread`, `evt`, `time_warp`, `cost` and `logic`. Each field is documented on its dataclass, and the defaults reproduce the committed sample exactly. To run an experiment without editing the package, keep only the overrides in a TOML file:
+`DEFAULT_SETTINGS` (a `GeneratorSettings`) holds every number that shapes a random draw, grouped by mechanism: `partition`, `wbs_windows`, `work_packages`, `spread`, `evt`, `time_warp`, `cost`, `logic` and `project_pace`. Each field is documented on its dataclass, and the defaults reproduce the committed sample exactly. To run an experiment without editing the package, keep only the overrides in a TOML file:
 
 ```toml
 [cost]
@@ -165,7 +187,7 @@ from synthetic_evm import export_csvs, generate_portfolio, leaf_periods
 
 data = generate_portfolio(
     seed=12345
-)  # also: scenarios=[...], total_bac=, plan_months=, n_wbs=, settings=, start_date=
+)  # also: scenarios=[...], total_bac=, plan_months=, n_wbs=, settings=, start_date=, projects_per_scenario=
 
 reports = data["reports"]
 
@@ -202,8 +224,9 @@ uv run ruff check .   # lint
 | `synthetic_evm/io.py` | CSV export only. |
 | `synthetic_evm/charts_workbook.py` | Overwrites the charts workbook's `pCsvPath` Power Query parameter with the path of the CSV just written. |
 | `generate_evm.py` | Thin command-line runner. |
+| `examples/` | Settings files to start from. |
 | `tests/` | Pytest suite, described in `docs/TESTING.md`. |
-| `.github/workflows/ci.yml` | CI: tests on Python 3.13 and 3.14, and lint. |
+| `.github/workflows/ci.yml` | CI: tests on Python 3.12 to 3.14, and lint. |
 | `pyproject.toml`, `uv.lock` | Dependencies (single source), build backend, and pytest and ruff settings; the lock pins versions for CI. |
 | `synthetic_evm_generator.py` | Alias re-exporting the public API (`generate_portfolio`, `validate_portfolio`, `export_csvs`). |
 | `synthetic_evm_output/` | Committed sample output (default seed), `monthly.xlsx` (a PivotTable demo over it) and `monthly_charts.xlsx` (the charts workbook). |

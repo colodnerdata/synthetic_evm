@@ -685,6 +685,13 @@ class CostSettings:
         Inclusive bounds on a rework event's length in months.
     rework_spread_range : tuple of float
         Uniform range of the raw monthly weights that spread one rework event.
+    standing_share_range : tuple of float
+        Uniform range of a WP's standing share: the part of its budgeted cost
+        that pays for a crew kept on the job. That part is spent evenly over
+        the planned duration and keeps accruing, at the same monthly rate, for
+        every month the WP stays open, earning or not. The rest follows the
+        resource curve. LOE WPs have no standing share. The default, ``(0, 0)``,
+        turns standing cost off.
     """
 
     period_noise_sd: float = 0.012
@@ -693,6 +700,7 @@ class CostSettings:
     wp_month_noise_sd: float = 0.010
     rework_length_range: Tuple[int, int] = (1, 2)
     rework_spread_range: Tuple[float, float] = (0.8, 1.2)
+    standing_share_range: Tuple[float, float] = (0.0, 0.0)
 
     def __post_init__(self) -> None:
         _freeze(self)
@@ -704,11 +712,53 @@ class CostSettings:
         _check_range("rework_spread_range", self.rework_spread_range, minimum=0.0)
         if self.rework_spread_range[1] <= 0:
             raise ValueError("rework_spread_range must allow a positive weight")
+        _check_range("standing_share_range", self.standing_share_range, minimum=0.0)
+        if self.standing_share_range[1] > 1.0:
+            raise ValueError("standing_share_range must stay within [0, 1]")
+
+
+@dataclass(frozen=True)
+class ProjectPaceSettings:
+    """Project-wide slowdowns shared by every WP (``engine.make_project_pace``).
+
+    A slowdown is a run of months in which all of a project's work moves at a
+    fraction of its usual pace, for example a funding gap, a site closure or a
+    shared resource shortage. It scales how much working time a calendar month
+    provides, so each WP's own ``g(t)`` is unchanged and simply takes longer.
+    LOE earns by calendar time and is not affected.
+
+    Attributes
+    ----------
+    events_per_year : float
+        Poisson mean number of slowdowns per year. The default, 0, turns
+        project-wide slowdowns off.
+    length_months_range : tuple of int
+        Inclusive bounds on a slowdown's length in months.
+    pace_range : tuple of float
+        Uniform range of the pace during a slowdown: 1 is the usual pace and 0
+        a full stop. Overlapping slowdowns multiply.
+    """
+
+    events_per_year: float = 0.0
+    length_months_range: Tuple[int, int] = (2, 6)
+    pace_range: Tuple[float, float] = (0.0, 0.7)
+
+    def __post_init__(self) -> None:
+        _freeze(self)
+        if self.events_per_year < 0:
+            raise ValueError("events_per_year must be non-negative")
+        _check_range("length_months_range", self.length_months_range, minimum=1)
+        _check_range("pace_range", self.pace_range, minimum=0.0)
+        if self.pace_range[1] > 1.0:
+            raise ValueError("pace_range must stay within [0, 1]")
 
 
 @dataclass(frozen=True)
 class LogicSettings:
-    """Finish-to-Start network within a WBS (``engine._assign_fs_relationships``).
+    """Finish-to-Start network within and across WBS elements.
+
+    Links within an element come from ``engine._assign_fs_relationships``;
+    links across elements from ``engine.link_across_wbs``.
 
     Attributes
     ----------
@@ -718,12 +768,17 @@ class LogicSettings:
         A candidate predecessor is chosen with weight ``exp(-gap / scale)``,
         where ``gap`` is the months between its planned finish and the
         successor's planned start, so closer predecessors are preferred.
+    cross_wbs_link_probability : float
+        Chance that a WP also waits for a predecessor in another WBS element,
+        chosen by the same rule and in addition to any predecessor in its own.
+        The default, 0, keeps all logic inside one element.
     """
 
     profiles: Mapping[str, Mapping[str, float]] = field(
         default_factory=lambda: {name: dict(spec) for name, spec in WBS_LOGIC_PROFILES.items()}
     )
     predecessor_gap_scale_months: float = 2.0
+    cross_wbs_link_probability: float = 0.0
 
     def __post_init__(self) -> None:
         _freeze(self)
@@ -737,6 +792,8 @@ class LogicSettings:
                 raise ValueError(f"profiles[{name!r}] link_probability must be in [0, 1]")
         if self.predecessor_gap_scale_months <= 0:
             raise ValueError("predecessor_gap_scale_months must be positive")
+        if not 0.0 <= self.cross_wbs_link_probability <= 1.0:
+            raise ValueError("cross_wbs_link_probability must be in [0, 1]")
 
 
 @dataclass(frozen=True)
@@ -758,6 +815,7 @@ class GeneratorSettings:
     time_warp: TimeWarpSettings = field(default_factory=TimeWarpSettings)
     cost: CostSettings = field(default_factory=CostSettings)
     logic: LogicSettings = field(default_factory=LogicSettings)
+    project_pace: ProjectPaceSettings = field(default_factory=ProjectPaceSettings)
 
 
 DEFAULT_SETTINGS = GeneratorSettings()

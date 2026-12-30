@@ -3,15 +3,19 @@
 The public dataset intentionally contains only project totals, WBS totals, and
 incremental WBS/month PV-EV-AC. Work packages exist only inside this module.
 
-Pipeline (``generator.generate_portfolio`` drives it in two calls):
+Pipeline (``generator.generate_portfolio`` drives it):
 
 1. ``build_wbs_plan`` -- build every latent work package (WP) for a WBS,
    including its schedule time warp ``g(t)``.
 2. ``_assign_fs_relationships`` (called from ``build_wbs_plan``) -- add simple
    zero-lag Finish-to-Start logic for the WBS's logic archetype and propagate
    dependency-constrained actual starts.
-3. ``simulate_wbs`` -- simulate monthly PV/EV/AC, only through the project
-   horizon that steps 1-2 made knowable.
+3. ``assign_standing_shares``, ``link_across_wbs`` and
+   ``resolve_project_schedule`` -- add the project-level conditions (standing
+   cost, links between WBS elements, project-wide slowdowns) and settle every
+   actual start. All three conditions are off by default.
+4. ``simulate_wbs`` -- simulate monthly PV/EV/AC, only through the project
+   horizon that steps 1-3 made knowable.
 
 That means the caller never chooses an arbitrary reporting horizon. A project
 runs through the planned duration (60 months by default) at minimum so its
@@ -50,6 +54,7 @@ from .config import (
     GeneratorSettings,
     LogicSettings,
     PartitionSettings,
+    ProjectPaceSettings,
     ScenarioConfig,
     SpreadSettings,
     TimeWarpSettings,
@@ -64,6 +69,10 @@ COMPLETION_EPSILON = 1e-12
 # absolute amount and more than this share of WP BAC.
 ACTIVE_ABS_THRESHOLD = 1e-9
 ACTIVE_BAC_SHARE_THRESHOLD = 1e-8
+MONTHS_PER_YEAR = 12
+# Slowdowns are drawn over this many planned durations; work still open after
+# that runs at its usual pace, so every project finishes.
+PACE_PLAN_MULTIPLE = 3
 
 
 @dataclass
@@ -90,7 +99,16 @@ class WorkPackagePlan:
     ``predecessor_idx`` is an optional zero-lag Finish-to-Start predecessor
     within the containing WBS. ``actual_start`` is resolved after the full WBS
     network is built so predecessor delay can propagate into successor work.
-    Both are latent simulation details and never enter the public dataset.
+    ``cross_predecessor`` is an optional second predecessor in another WBS
+    element, as ``(element index, WP index)`` within the project.
+
+    ``standing_share`` is the part of the budgeted cost that accrues by the
+    month while the WP is open (``config.CostSettings.standing_share_range``).
+    ``project_pace`` holds the project's working time per calendar month, the
+    same array for every WP; ``None`` means every month is a full month.
+
+    The links are published as baseline logic; everything about execution is
+    latent and never enters the public dataset.
     """
     bac: float
     planned_start: int  # zero-based month index
@@ -103,6 +121,9 @@ class WorkPackagePlan:
     cost_factor: float
     predecessor_idx: int | None = None
     actual_start: int | None = None  # zero-based; resolved after FS links are assigned
+    cross_predecessor: Tuple[int, int] | None = None
+    standing_share: float = 0.0
+    project_pace: np.ndarray | None = None
 
 
 @dataclass
@@ -494,7 +515,17 @@ def work_package_completion_month(wp: WorkPackagePlan) -> int:
     completion_x = 1.0 if wp.evt == "loe" else _g_completion_x(wp.g_kind, wp.g_params)
     start = wp.planned_start if wp.actual_start is None else wp.actual_start
 
-    elapsed_months = int(np.ceil(wp.duration * completion_x - COMPLETION_EPSILON))
+    needed = wp.duration * completion_x - COMPLETION_EPSILON
+    if wp.evt == "loe" or wp.project_pace is None:
+        elapsed_months = int(np.ceil(needed))
+    else:
+        # The first month by whose end enough working time has gone by.
+        worked = np.cumsum(wp.project_pace[start:])
+        elapsed_months = int(np.searchsorted(worked, needed)) + 1
+        if elapsed_months > len(worked):
+            # Past the end of the drawn pace every month is a full month.
+            done = float(worked[-1]) if len(worked) else 0.0
+            elapsed_months = len(worked) + int(np.ceil(needed - done))
     return int(start + max(1, elapsed_months))
 
 
@@ -509,6 +540,62 @@ def _evaluate_cumulative_curve(local_weights: np.ndarray, progress: np.ndarray) 
     x_grid = np.r_[0.0, np.arange(1, duration + 1) / duration]
     y_grid = np.r_[0.0, np.cumsum(local_weights)]
     return np.interp(np.clip(progress, 0.0, 1.0), x_grid, y_grid)
+
+
+def make_project_pace(
+    plan_months: int,
+    rng: np.random.Generator,
+    settings: ProjectPaceSettings = DEFAULT_SETTINGS.project_pace,
+) -> np.ndarray | None:
+    """Draw the project's working time per calendar month, or ``None`` when it never slows.
+
+    Each slowdown multiplies a short run of months by one pace below 1. The
+    array covers ``PACE_PLAN_MULTIPLE`` planned durations; later months count
+    as full months. Drawn once per project and shared by all of its WPs, so
+    its WBS elements slow down together.
+    """
+    if settings.events_per_year == 0.0:
+        return None
+
+    months = PACE_PLAN_MULTIPLE * plan_months
+    pace = np.ones(months)
+    low, high = settings.length_months_range
+    for _ in range(int(rng.poisson(settings.events_per_year * months / MONTHS_PER_YEAR))):
+        start = int(rng.integers(0, months))
+        length = int(rng.integers(low, high + 1))
+        pace[start : start + length] *= float(rng.uniform(*settings.pace_range))
+    return pace
+
+
+def _working_months(wp: WorkPackagePlan, report_months: int) -> np.ndarray:
+    """Working time the WP has had by the end of each reported month, in full months."""
+    start = wp.planned_start if wp.actual_start is None else wp.actual_start
+    if wp.evt == "loe" or wp.project_pace is None:
+        elapsed = np.arange(report_months, dtype=float) - start + 1
+        elapsed[: min(start, report_months)] = 0.0
+        return elapsed
+
+    pace = np.ones(report_months)
+    known = min(report_months, len(wp.project_pace))
+    pace[:known] = wp.project_pace[:known]
+    pace[:start] = 0.0
+    return np.cumsum(pace)
+
+
+def _standing_cost(wp: WorkPackagePlan, report_months: int) -> np.ndarray:
+    """Budgeted cost of the crew kept on the WP, for every month it is open.
+
+    The monthly rate is the standing share of the budget spread over the
+    planned duration, so a WP that takes exactly its planned duration spends
+    its budget, one that runs long spends more and one that finishes early
+    spends less.
+    """
+    cost = np.zeros(report_months)
+    if wp.standing_share > 0.0:
+        start = wp.planned_start if wp.actual_start is None else wp.actual_start
+        rate = wp.standing_share * wp.bac / wp.duration
+        cost[start : work_package_completion_month(wp)] = rate
+    return cost
 
 
 def make_period_cost_effects(
@@ -587,6 +674,17 @@ def _choose_wbs_logic_type(
     return str(rng.choice(names, p=weights))
 
 
+def _predecessor_weights(gaps: List[int], scale_months: float) -> np.ndarray:
+    """Choice weights ``exp(-gap / scale)`` over candidate predecessors, summing to 1."""
+    gap_arr = np.asarray(gaps, dtype=float)
+    weights = np.exp(-gap_arr / scale_months)
+    if weights.sum() == 0.0:
+        # A tiny scale underflows every weight; measuring gaps from the
+        # closest candidate keeps the same preference without underflow.
+        weights = np.exp(-(gap_arr - gap_arr.min()) / scale_months)
+    return weights / weights.sum()
+
+
 def _assign_fs_relationships(
     work_packages: List[WorkPackagePlan],
     logic_type: str,
@@ -659,13 +757,7 @@ def _assign_fs_relationships(
 
         # Prefer the closest sensible predecessor, while leaving enough
         # randomness that repeated seeds do not all produce identical chains.
-        gap_arr = np.asarray(gaps, dtype=float)
-        weights = np.exp(-gap_arr / settings.predecessor_gap_scale_months)
-        if weights.sum() == 0.0:
-            # A tiny scale underflows every weight; measuring gaps from the
-            # closest candidate keeps the same preference without underflow.
-            weights = np.exp(-(gap_arr - gap_arr.min()) / settings.predecessor_gap_scale_months)
-        weights /= weights.sum()
+        weights = _predecessor_weights(gaps, settings.predecessor_gap_scale_months)
         succ.predecessor_idx = int(rng.choice(candidates, p=weights))
 
     # Resolve actual starts in topological order (``order`` is sorted by planned
@@ -705,6 +797,79 @@ def _validate_fs_relationships(work_packages: List[WorkPackagePlan]) -> None:
             raise AssertionError("FS predecessor violates the planned baseline order.")
         if wp.actual_start < work_package_completion_month(pred):
             raise AssertionError("FS successor starts before actual predecessor completion.")
+
+
+def assign_standing_shares(
+    plans: List[WbsPlan],
+    rng: np.random.Generator,
+    settings: CostSettings = DEFAULT_SETTINGS.cost,
+) -> None:
+    """Draw each WP's standing share. LOE keeps none: it is time-phased already."""
+    if settings.standing_share_range[1] == 0.0:
+        return
+    for plan in plans:
+        for wp in plan.work_packages:
+            share = float(rng.uniform(*settings.standing_share_range))
+            wp.standing_share = 0.0 if wp.evt == "loe" else share
+
+
+def link_across_wbs(
+    plans: List[WbsPlan],
+    rng: np.random.Generator,
+    settings: LogicSettings = DEFAULT_SETTINGS.logic,
+) -> None:
+    """Add zero-lag FS links between WPs of different WBS elements.
+
+    The rules are those of ``_assign_fs_relationships``: LOE takes no part, a
+    predecessor's planned finish must allow the successor's planned start, and
+    closer predecessors are preferred. The baseline therefore never moves and
+    no cycle can form. Call ``resolve_project_schedule`` afterwards.
+    """
+    probability = settings.cross_wbs_link_probability
+    if probability == 0.0:
+        return
+
+    discrete = [
+        ((w, i), wp)
+        for w, plan in enumerate(plans)
+        for i, wp in enumerate(plan.work_packages)
+        if wp.evt != "loe"
+    ]
+    for (wbs_idx, _), succ in discrete:
+        if rng.random() >= probability:
+            continue
+        eligible = [
+            (key, succ.planned_start - (pred.planned_start + pred.duration))
+            for key, pred in discrete
+            if key[0] != wbs_idx and pred.planned_start + pred.duration <= succ.planned_start
+        ]
+        if eligible:
+            weights = _predecessor_weights(
+                [gap for _, gap in eligible], settings.predecessor_gap_scale_months
+            )
+            succ.cross_predecessor = eligible[int(rng.choice(len(eligible), p=weights))][0]
+
+
+def resolve_project_schedule(plans: List[WbsPlan], project_pace: np.ndarray | None = None) -> None:
+    """Set every WP's actual start from all of its predecessors and the project's pace.
+
+    A WP starts on its planned date or in the month after its last predecessor
+    finishes, whichever is later. Every predecessor is planned to start before
+    its successor, so one pass in planned-start order is enough.
+    """
+    work_packages = [(plan, wp) for plan in plans for wp in plan.work_packages]
+    for _, wp in work_packages:
+        wp.project_pace = project_pace
+
+    for plan, wp in sorted(work_packages, key=lambda pair: pair[1].planned_start):
+        predecessors = []
+        if wp.predecessor_idx is not None:
+            predecessors.append(plan.work_packages[wp.predecessor_idx])
+        if wp.cross_predecessor is not None:
+            wbs_idx, wp_idx = wp.cross_predecessor
+            predecessors.append(plans[wbs_idx].work_packages[wp_idx])
+        finishes = [work_package_completion_month(pred) for pred in predecessors]
+        wp.actual_start = max([wp.planned_start, *finishes])
 
 
 def build_wbs_plan(
@@ -825,9 +990,7 @@ def _simulate_work_package(
     planned_x = (report_index - wp.planned_start + 1) / wp.duration
     planned_x[report_index < wp.planned_start] = 0.0
 
-    actual_start = wp.planned_start if wp.actual_start is None else wp.actual_start
-    actual_x = (report_index - actual_start + 1) / wp.duration
-    actual_x[report_index < actual_start] = 0.0
+    actual_x = _working_months(wp, report_months) / wp.duration
 
     actual_progress = _g_progress(actual_x, wp.g_kind, wp.g_params)
     planned_progress = np.clip(planned_x, 0.0, 1.0)
@@ -850,11 +1013,12 @@ def _simulate_work_package(
     recovery_multiplier = 1.0 + cfg.recovery_premium * np.maximum(relative_speed - 1.0, 0.0)
     wp_month_noise = np.exp(rng.normal(0.0, settings.wp_month_noise_sd, report_months))
 
+    # The expediting premium applies to work done, not to the standing crew.
+    work_driven = (1.0 - wp.standing_share) * resource_period_budget * recovery_multiplier
     ac_period = (
-        resource_period_budget
+        (work_driven + _standing_cost(wp, report_months))
         * wp.cost_factor
         * project_period_cost_effect
-        * recovery_multiplier
         * wp_month_noise
     )
 

@@ -10,6 +10,10 @@ Generate only selected scenarios::
 
     uv run python generate_evm.py --seed 42 --scenarios nominal combined_overrun --out output
 
+Generate three projects per scenario with settings read from a file::
+
+    uv run python generate_evm.py --projects-per-scenario 3 --settings examples/stalls_and_shared_conditions.toml --out output
+
 The reporting life is derived automatically from the simulated EV behavior.
 
 If a ``monthly_charts.xlsx`` sits beside the CSVs, its ``pCsvPath`` Power Query parameter is pointed at the
@@ -20,7 +24,7 @@ from __future__ import annotations
 
 import argparse
 
-from synthetic_evm import DEFAULT_SEED, export_csvs, generate_portfolio
+from synthetic_evm import DEFAULT_SEED, DEFAULT_SETTINGS, export_csvs, generate_portfolio, load_settings
 from synthetic_evm.charts_workbook import update_charts_workbook
 
 
@@ -34,11 +38,24 @@ def main() -> None:
         default=None,
         help="Scenario names to generate (one or more). Omit to generate all configured scenarios.",
     )
+    parser.add_argument(
+        "--projects-per-scenario",
+        type=int,
+        default=1,
+        help="Independent projects drawn from each scenario.",
+    )
+    parser.add_argument(
+        "--settings",
+        default=None,
+        help="TOML file of engine settings to override. Omit to use the defaults.",
+    )
     args = parser.parse_args()
 
     data = generate_portfolio(
         seed=args.seed,
         scenarios=args.scenarios,
+        settings=DEFAULT_SETTINGS if args.settings is None else load_settings(args.settings),
+        projects_per_scenario=args.projects_per_scenario,
     )
     paths = export_csvs(data, args.out)
 

@@ -30,6 +30,7 @@ The suite runs in well under a minute. Nothing in it writes into the repository:
 | `test_fs_logic.py` | Completion months, Finish-to-Start assignment and propagation, and the FS validator. | Hand-worked chains with a scripted generator; invariants over generated networks; corrupted networks. |
 | `test_planning.py` | BAC partitions, WBS windows, spread profiles, earned-value techniques, work-package plans. | The Dirichlet closed form; structural invariants. |
 | `test_simulation.py` | Monthly PV, EV and AC of a work package, rework, the project-wide cost effect, WBS aggregation. | Hand-worked examples; conservation of value. |
+| `test_conditions.py` | The optional conditions (standing cost, project-wide slowdowns, links between WBS elements) and several projects per scenario. | Hand-worked work packages; the same portfolio with one condition on and off. |
 | `test_generator.py` | The public contract: arguments, schema, the WBS tree, whole-cent amounts, roll-ups and cumulative values, the dynamic horizon, the baseline activities and dependencies, determinism, scenario position, scenario semantics. | Recomputation from the public tables; integer-cent arithmetic. |
 | `test_validate.py` | Every failure mode of `validate_portfolio`. | A valid portfolio corrupted one way at a time. |
 | `test_io_cli.py` | CSV export, `generate_evm.py` and the `synthetic_evm_generator.py` alias. | Round trips; running the script as a subprocess. |
@@ -84,7 +85,7 @@ uv run python generate_evm.py --seed 20260922 --out synthetic_evm_output
 
 `.github/workflows/ci.yml` runs on every push and on pull requests to `main`:
 
-- **Tests** run `uv run pytest` on Python 3.13 and 3.14 after `uv sync --locked`, which also fails when `uv.lock` no longer matches `pyproject.toml`.
+- **Tests** run `uv run pytest` on Python 3.12, 3.13 and 3.14 after `uv sync --locked`, which also fails when `uv.lock` no longer matches `pyproject.toml`.
 - **Lint** runs `uv run ruff check .`. The rule set (pyflakes and the pycodestyle error classes) is declared in `pyproject.toml` and the ruff version is pinned by `uv.lock`, so the result is reproducible.
 
 ## Changing the model

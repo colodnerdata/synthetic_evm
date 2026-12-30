@@ -45,10 +45,14 @@ from .config import (
     GeneratorSettings,
 )
 from .engine import (
+    assign_standing_shares,
     build_wbs_plan,
+    link_across_wbs,
     make_period_cost_effects,
+    make_project_pace,
     make_wbs_windows,
     partition_bac,
+    resolve_project_schedule,
     simulate_wbs,
 )
 from .native import (
@@ -75,29 +79,37 @@ CENT_DECIMALS = 2
 HALF_CENT = 0.005
 # Tolerance, in currency units, for the validator's zero and sign checks.
 VALIDATION_TOLERANCE = 0.001
-# Extra key mixed into a scenario's seed for the WBS tree's own random stream,
-# so the tree's shape never moves the simulated amounts.
+# Extra keys mixed into a scenario's seed, one per random stream. Each optional
+# mechanism draws from its own stream, so switching one on moves no other draw.
+MAIN_STREAM_KEY = 0
 TREE_STREAM_KEY = 1
+PACE_STREAM_KEY = 2
+STANDING_STREAM_KEY = 3
+CROSS_LINK_STREAM_KEY = 4
 # Only relationship type and lag the engine's schedule logic produces today.
 FINISH_TO_START = "FS"
 
 
-def _scenario_rng(seed: int, scenario_name: str) -> np.random.Generator:
+def _scenario_rng(
+    seed: int, scenario_name: str, stream: int = MAIN_STREAM_KEY, replicate: int = 0
+) -> np.random.Generator:
     """Create stable per-scenario randomness from the portfolio seed.
 
     Tying a child RNG to the scenario name means other scenarios never change
     this scenario's random stream. Its position still matters: ``project_id``
     and the BAC-partition style are both assigned by position (see
     ``generate_portfolio``), so moving a scenario changes its numbers.
+
+    ``stream`` separates the mechanisms of one project and ``replicate`` the
+    projects of one scenario. Trailing zeros are left out of the key, so the
+    first project of a scenario does not depend on how many follow it.
     """
-    scenario_code = zlib.crc32(scenario_name.encode("utf-8"))
-    return np.random.default_rng(np.random.SeedSequence([int(seed), int(scenario_code)]))
-
-
-def _tree_rng(seed: int, scenario_name: str) -> np.random.Generator:
-    """Random stream for a project's WBS tree shape, separate from its simulation stream."""
-    scenario_code = zlib.crc32(scenario_name.encode("utf-8"))
-    return np.random.default_rng(np.random.SeedSequence([int(seed), int(scenario_code), TREE_STREAM_KEY]))
+    key = [int(seed), int(zlib.crc32(scenario_name.encode("utf-8")))]
+    if stream or replicate:
+        key.append(int(stream))
+    if replicate:
+        key.append(int(replicate))
+    return np.random.default_rng(np.random.SeedSequence(key))
 
 
 def _to_cents(values: np.ndarray) -> np.ndarray:
@@ -144,6 +156,7 @@ def generate_portfolio(
     n_wbs: int = DEFAULT_N_WBS,
     settings: GeneratorSettings = DEFAULT_SETTINGS,
     start_date: str = DEFAULT_START_DATE,
+    projects_per_scenario: int = 1,
 ) -> Dict[str, pd.DataFrame]:
     """Generate native-format synthetic EVM reports with their baseline schedule.
 
@@ -152,7 +165,7 @@ def generate_portfolio(
     seed : int
         Master random seed. Change it to produce a new portfolio.
     scenarios : iterable of str, optional
-        Scenario names to generate, one project each. Defaults to every
+        Scenario names to generate, ``projects_per_scenario`` projects each. Defaults to every
         configured scenario; when given, it must name at least one.
     total_bac : float
         BAC of *each* project. Default is $100M.
@@ -167,6 +180,10 @@ def generate_portfolio(
     start_date : str
         ISO date in the month of each project's first period. Default
         ``config.DEFAULT_START_DATE``.
+    projects_per_scenario : int
+        Independent projects drawn from each scenario. Default is 1. The first
+        project of every scenario comes first, then the second of each, so
+        raising the number only adds projects after the existing ones.
 
     Returns
     -------
@@ -188,7 +205,7 @@ def generate_portfolio(
     Raises
     ------
     ValueError
-        If ``plan_months`` or ``n_wbs`` is less than 1, if ``scenarios`` is
+        If ``plan_months``, ``n_wbs`` or ``projects_per_scenario`` is less than 1, if ``scenarios`` is
         given but empty, or if it names a scenario that is not configured.
 
     Notes
@@ -203,6 +220,8 @@ def generate_portfolio(
         raise ValueError("plan_months must be positive")
     if n_wbs < 1:
         raise ValueError("n_wbs must be positive")
+    if projects_per_scenario < 1:
+        raise ValueError("projects_per_scenario must be positive")
 
     scenario_names = list(SCENARIOS) if scenarios is None else list(scenarios)
     if not scenario_names:
@@ -220,15 +239,22 @@ def generate_portfolio(
     activity_rows = []
     dependency_rows = []
 
-    for p_idx, scenario_name in enumerate(scenario_names, start=1):
-        rng = _scenario_rng(seed, scenario_name)
+    runs = [(rep, name) for rep in range(projects_per_scenario) for name in scenario_names]
+    for p_idx, (replicate, scenario_name) in enumerate(runs, start=1):
+
+        def stream(key: int) -> np.random.Generator:
+            return _scenario_rng(seed, scenario_name, key, replicate)
+
+        rng = stream(MAIN_STREAM_KEY)
         cfg = SCENARIOS[scenario_name]
         project_id = f"P{p_idx:03d}"
 
         # Cycle the named partition schemes so a default portfolio demonstrates
         # all of them rather than trusting randomness to be pedagogically useful.
-        # The style follows the scenario's position in the run, not its name.
-        partition_method = PARTITION_METHODS[(p_idx - 1) % len(PARTITION_METHODS)]
+        # The style follows the scenario's position in the run, not its name, and
+        # moves on by one for each further project of the same scenario.
+        position = (p_idx - 1) % len(scenario_names)
+        partition_method = PARTITION_METHODS[(position + replicate) % len(PARTITION_METHODS)]
         raw_wbs_bacs = partition_bac(total_bac, n_wbs, partition_method, rng, settings.partition)
         wbs_bacs = _round_partition_to_cents(raw_wbs_bacs, total_bac)
         wbs_windows = make_wbs_windows(n_wbs, plan_months, rng, settings.wbs_windows)
@@ -251,12 +277,19 @@ def generate_portfolio(
                 )
             )
 
+        assign_standing_shares(wbs_plans, stream(STANDING_STREAM_KEY), settings.cost)
+        link_across_wbs(wbs_plans, stream(CROSS_LINK_STREAM_KEY), settings.logic)
+        project_pace = make_project_pace(
+            plan_months, stream(PACE_STREAM_KEY), settings.project_pace
+        )
+        resolve_project_schedule(wbs_plans, project_pace)
+
         final_ev_month = max(plan.ev_completion_month for plan in wbs_plans)
         report_months = max(int(plan_months), int(final_ev_month))
         project_period_cost_effect = make_period_cost_effects(
             report_months, cfg, rng, settings.cost
         )
-        leaf_ids = build_leaf_ids(n_wbs, _tree_rng(seed, scenario_name), settings.wbs_tree)
+        leaf_ids = build_leaf_ids(n_wbs, stream(TREE_STREAM_KEY), settings.wbs_tree)
 
         project_rows.append(
             {
@@ -276,6 +309,7 @@ def generate_portfolio(
         leaf_cents = {}
         leaf_bac_cents = {}
         activity_number = 0
+        activity_ids = []
         for wbs_id, wbs_bac, plan in zip(leaf_ids, wbs_bacs, wbs_plans):
             sim = simulate_wbs(
                 plan=plan,
@@ -300,28 +334,36 @@ def generate_portfolio(
             }
             leaf_bac_cents[wbs_id] = int(_to_cents([wbs_bac])[0])
 
-            # The baseline schedule: each latent WP is one activity, and its FS
-            # predecessor (if any) is one dependency. Execution stays latent.
-            ids = []
+            # The baseline schedule: each latent WP is one activity. Execution
+            # stays latent.
+            activity_ids.append([])
             for wp in plan.work_packages:
                 activity_number += 1
-                ids.append(f"A{activity_number:04d}")
+                activity_ids[-1].append(f"A{activity_number:04d}")
                 activity_rows.append(
                     {
                         "project_id": project_id,
-                        "activity_id": ids[-1],
+                        "activity_id": activity_ids[-1][-1],
                         "wbs_id": wbs_id,
                         "planned_start_period": wp.planned_start + 1,
                         "planned_finish_period": wp.planned_start + wp.duration,
                         "evt": wp.evt,
                     }
                 )
-            for wp, successor_id in zip(plan.work_packages, ids):
+
+        # Each FS predecessor, in the same WBS element or another, is one dependency.
+        for w_idx, plan in enumerate(wbs_plans):
+            for wp, successor_id in zip(plan.work_packages, activity_ids[w_idx]):
+                predecessors = []
                 if wp.predecessor_idx is not None:
+                    predecessors.append((w_idx, wp.predecessor_idx))
+                if wp.cross_predecessor is not None:
+                    predecessors.append(wp.cross_predecessor)
+                for pred_wbs, pred_wp in predecessors:
                     dependency_rows.append(
                         {
                             "project_id": project_id,
-                            "predecessor_id": ids[wp.predecessor_idx],
+                            "predecessor_id": activity_ids[pred_wbs][pred_wp],
                             "successor_id": successor_id,
                             "relationship": FINISH_TO_START,
                             "lag_periods": 0,
