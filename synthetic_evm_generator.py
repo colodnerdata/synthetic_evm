@@ -13,7 +13,7 @@ __all__ = ["generate_portfolio", "validate_portfolio", "export_csvs"]
 
 
 if __name__ == "__main__":
-    data = generate_portfolio(seed=20260922)
+    data = generate_portfolio()
     validate_portfolio(data)
     export_csvs(data, "synthetic_evm_output")
     print("Wrote projects.csv, wbs_totals.csv, and monthly.csv to synthetic_evm_output/")
