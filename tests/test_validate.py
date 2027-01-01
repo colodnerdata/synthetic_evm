@@ -12,7 +12,8 @@ from __future__ import annotations
 import pandas as pd
 import pytest
 
-from synthetic_evm import validate_portfolio
+from synthetic_evm import generate_portfolio, settings_from_mapping, validate_portfolio
+from tests.helpers import DEFAULT_SEED
 
 
 def delayed_project(portfolio) -> tuple[str, int, int]:
@@ -245,4 +246,57 @@ def test_a_successor_that_starts_before_its_predecessor_finishes(portfolio):
     dependencies = portfolio["dependencies"]
     dependencies.loc[0, "lag_periods"] = 100
     with pytest.raises(AssertionError, match="starts before"):
+        validate_portfolio(portfolio)
+
+
+def test_a_broken_link_between_two_leaf_elements():
+    settings = settings_from_mapping({"logic": {"cross_wbs_link_probability": 1.0}})
+    data = generate_portfolio(seed=DEFAULT_SEED, settings=settings)
+    validate_portfolio(data)
+    activities = data["activities"].set_index(["project_id", "activity_id"])
+    dependencies = data["dependencies"]
+    pred_wbs = activities.loc[
+        pd.MultiIndex.from_frame(dependencies[["project_id", "predecessor_id"]]), "wbs_id"
+    ].to_numpy()
+    succ_wbs = activities.loc[
+        pd.MultiIndex.from_frame(dependencies[["project_id", "successor_id"]]), "wbs_id"
+    ].to_numpy()
+    cross = dependencies.index[pred_wbs != succ_wbs]
+    assert len(cross), "expected at least one link between different leaf elements"
+    dependencies.loc[cross[0], "lag_periods"] = 100
+    with pytest.raises(AssertionError, match="starts before"):
+        validate_portfolio(data)
+
+
+def test_a_duplicate_dependency(portfolio):
+    dependencies = portfolio["dependencies"]
+    portfolio["dependencies"] = pd.concat(
+        [dependencies, dependencies.iloc[[0]]], ignore_index=True
+    )
+    with pytest.raises(AssertionError, match="unique in dependencies"):
+        validate_portfolio(portfolio)
+
+
+@pytest.mark.parametrize("lag", [float("nan"), 0.5])
+def test_a_lag_that_is_not_a_whole_number_of_periods(portfolio, lag):
+    dependencies = portfolio["dependencies"]
+    dependencies["lag_periods"] = dependencies["lag_periods"].astype(float)
+    dependencies.loc[0, "lag_periods"] = lag
+    with pytest.raises(AssertionError, match="whole numbers"):
+        validate_portfolio(portfolio)
+
+
+# --- reporting calendar ---------------------------------------------------------------
+
+
+def test_a_period_end_that_disagrees_with_the_start_date(portfolio):
+    portfolio["reports"].loc[0, "period_end"] = "1999-12-31"
+    with pytest.raises(AssertionError, match="period_end does not match"):
+        validate_portfolio(portfolio)
+
+
+def test_reports_whose_periods_do_not_start_at_one(portfolio):
+    reports = portfolio["reports"]
+    reports.loc[(reports["project_id"] == "P001") & (reports["period"] == 1), "period"] = 0
+    with pytest.raises(AssertionError, match="not rectangular"):
         validate_portfolio(portfolio)

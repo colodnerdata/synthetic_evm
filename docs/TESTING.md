@@ -50,7 +50,7 @@ The suite runs in well under a minute. Nothing in it writes into the repository:
 
 **Finish-to-Start timing.** A zero-based start plus the elapsed months is both the one-based finish month and the zero-based index of the first month after it. A zero-lag successor therefore starts at `max(planned start, predecessor finish month)`: pushed right by a late predecessor, never pulled early. Eligibility is judged on the baseline, which is why an FS edge cannot move PV and the network cannot contain a cycle. Elapsed months use `ceil(duration × x_c − 1e-12)` so that a product floating point leaves a hair above a whole number (`11 × (1/0.11) = 100.00000000000001`) is not rounded up a month.
 
-**Whole cents.** Each amount is rounded to cents and the residual placed on the last non-zero element, so a total equals its target exactly in integer cents.
+**Whole cents.** Each amount is rounded to cents and the residual placed on the last non-zero element, so a total equals its target exactly in integer cents. A negative residual larger than that element spreads back over earlier non-zero elements, so no amount goes negative.
 
 **Partition concentration.** For Dirichlet(α) weights over `n` elements the expected Herfindahl index is `E[Σ wᵢ²] = (α+1)/(nα+1)`, which orders `balanced` (α = 10), `moderate` (2.5) and `concentrated` (0.7). The suite compares the sample mean with the closed form.
 
