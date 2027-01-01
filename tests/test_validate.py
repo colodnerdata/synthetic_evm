@@ -302,9 +302,13 @@ def test_reports_whose_periods_do_not_start_at_one(portfolio):
         validate_portfolio(portfolio)
 
 
-def test_a_fractional_period(portfolio):
+@pytest.mark.parametrize("which", ["second", "final"])
+def test_a_fractional_period(portfolio, which):
+    project_id, _, horizon = delayed_project(portfolio)
+    period = 2 if which == "second" else horizon
     reports = portfolio["reports"]
     reports["period"] = reports["period"].astype(float)
-    reports.loc[(reports["project_id"] == "P001") & (reports["period"] == 2), "period"] = 2.5
+    rows = (reports["project_id"] == project_id) & (reports["period"] == period)
+    reports.loc[rows, "period"] = period + 0.5
     with pytest.raises(AssertionError, match="whole numbers"):
         validate_portfolio(portfolio)

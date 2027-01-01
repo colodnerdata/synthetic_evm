@@ -519,6 +519,10 @@ def validate_portfolio(data: Mapping[str, pd.DataFrame]) -> None:
         _fail("project_id/wbs_id/period must be unique in reports.")
     if activities.duplicated(["project_id", "activity_id"]).any():
         _fail("project_id/activity_id must be unique in activities.")
+    # Checked before the leaf rules, which look periods up by whole number.
+    period = pd.to_numeric(reports["period"], errors="coerce")
+    if period.isna().any() or (period != period.round()).any():
+        _fail("Report periods must be whole numbers.")
 
     _validate_tree(projects, wbs)
     _validate_leaves(projects, wbs, leaf_periods(data))
@@ -660,11 +664,8 @@ def _validate_rollups(wbs: pd.DataFrame, reports: pd.DataFrame) -> None:
     )
     if not elements.sort_values().equals(reported.sort_values()):
         _fail("Reports must cover exactly the elements in the wbs table.")
-    period = pd.to_numeric(reports["period"], errors="coerce")
-    if period.isna().any() or (period != period.round()).any():
-        _fail("Report periods must be whole numbers.")
-    # Periods are whole and keys are unique, so a count of horizon rows running
-    # from 1 to horizon is exactly the periods 1..horizon.
+    # Periods are whole (checked up front) and keys are unique, so a count of
+    # horizon rows running from 1 to horizon is exactly the periods 1..horizon.
     periods = reports.groupby(["project_id", "wbs_id"])["period"]
     horizon = reports.groupby("project_id")["period"].max()
     expected = horizon.reindex(periods.size().index.get_level_values("project_id")).to_numpy()
