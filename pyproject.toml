@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "synthetic-evm"
-version = "0.3.0"
+version = "0.3.1"
 description = "Synthetic project/WBS/month earned value management (PV, EV, AC) data generator"
 readme = "README.md"
 requires-python = ">=3.12"

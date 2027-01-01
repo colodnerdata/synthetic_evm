@@ -77,6 +77,7 @@ PUBLIC_TABLES = ("projects", "wbs", "reports", "activities", "dependencies")
 CENT_DECIMALS = 2
 # A reconciliation residual smaller than half a cent needs no correction.
 HALF_CENT = 0.005
+CENT = 0.01
 # Tolerance, in currency units, for the validator's zero and sign checks.
 VALIDATION_TOLERANCE = 0.001
 # Extra keys mixed into a scenario's seed, one per random stream. Each optional
@@ -129,9 +130,39 @@ def _round_series_to_target(
     values: np.ndarray,
     target: float,
     last_allowed: int | None = None,
+    keep_last: bool = False,
 ) -> np.ndarray:
-    """Round incremental dollars to cents and reconcile the resulting sum."""
-    rounded = np.round(np.asarray(values, dtype=float), CENT_DECIMALS)
+    """Round incremental dollars to cents and reconcile the resulting sum.
+
+    The residual goes on the last non-zero period. When that would take the
+    period below zero, the residual is spread backwards instead, a cent at a
+    time, leaving every period that had value with at least one cent where the
+    total allows it and letting earlier periods reach zero where it does not.
+    Any series that the one-period rule already handles comes out unchanged.
+
+    Parameters
+    ----------
+    values : numpy.ndarray
+        Incremental amounts in dollars.
+    target : float
+        Total the rounded series must reach.
+    last_allowed : int, optional
+        Last zero-based period that may take the residual.
+    keep_last : bool
+        Give the last period with a positive raw amount at least one cent, so
+        a history that ends in that period still shows value there.
+
+    Returns
+    -------
+    numpy.ndarray
+        Amounts rounded to cents that sum to ``target`` rounded to cents.
+    """
+    raw = np.asarray(values, dtype=float)
+    rounded = np.round(raw, CENT_DECIMALS)
+    if keep_last:
+        positive = np.flatnonzero(raw > 0.0)
+        if len(positive) and rounded[positive[-1]] < CENT:
+            rounded[positive[-1]] = CENT
     correction = round(float(target), CENT_DECIMALS) - round(float(rounded.sum()), CENT_DECIMALS)
     if abs(correction) < HALF_CENT:
         return rounded
@@ -144,8 +175,41 @@ def _round_series_to_target(
     idx = int(candidates[-1]) if len(candidates) else (
         last_allowed if last_allowed is not None else len(rounded) - 1
     )
-    rounded[idx] = round(float(rounded[idx] + correction), CENT_DECIMALS)
-    return rounded
+    moved = round(float(rounded[idx] + correction), CENT_DECIMALS)
+    floor = CENT if keep_last and len(candidates) else 0.0
+    if moved >= floor - HALF_CENT or not len(candidates):
+        rounded[idx] = moved
+        return rounded
+    return _spread_negative_residual(rounded, candidates, correction, keep_last=keep_last)
+
+
+def _spread_negative_residual(
+    rounded: np.ndarray,
+    candidates: np.ndarray,
+    correction: float,
+    keep_last: bool = False,
+) -> np.ndarray:
+    """Take a negative residual from the latest periods first, in whole cents.
+
+    A first pass leaves a cent in every period that had value. If that is not
+    enough, a second pass lets those periods fall to zero, except the last one
+    when ``keep_last`` asks for it to keep its cent. Working in whole cents
+    keeps the total exact.
+    """
+    cents = _to_cents(rounded)
+    owed = -int(round(correction * 100))
+    for floor in (1, 0):
+        for i in candidates[::-1]:
+            keep = 1 if keep_last and i == candidates[-1] else floor
+            take = min(owed, int(cents[i]) - keep)
+            if take > 0:
+                cents[i] -= take
+                owed -= take
+            if owed == 0:
+                return cents / 100.0
+    raise ValueError(
+        "Cannot reconcile the series to its target without a negative period."
+    )
 
 
 def generate_portfolio(
@@ -308,6 +372,8 @@ def generate_portfolio(
         # project reporting horizon and keep their leaf-level aggregation.
         leaf_cents = {}
         leaf_bac_cents = {}
+        raw_ev = {}
+        leaf_bac = {}
         activity_number = 0
         activity_ids = []
         for wbs_id, wbs_bac, plan in zip(leaf_ids, wbs_bacs, wbs_plans):
@@ -326,6 +392,8 @@ def generate_portfolio(
             # The dynamic horizon guarantees the WBS has finished earning value,
             # so EV also reconciles to BAC instead of being arbitrarily truncated.
             ev = _round_series_to_target(sim.ev, float(wbs_bac))
+            raw_ev[wbs_id] = sim.ev
+            leaf_bac[wbs_id] = float(wbs_bac)
             ac = np.round(sim.ac, CENT_DECIMALS)
             leaf_cents[wbs_id] = {
                 "PV": _to_cents(pv),
@@ -350,6 +418,18 @@ def generate_portfolio(
                         "evt": wp.evt,
                     }
                 )
+
+        # A project that runs past its baseline ends in the month its last value
+        # is earned. If rounding left every leaf with 0.00 EV that month, give
+        # the leaf that earns the most then its last cent back.
+        if report_months > plan_months and not any(
+            cents["EV"][-1] for cents in leaf_cents.values()
+        ):
+            last_leaf = max(raw_ev, key=lambda leaf: float(raw_ev[leaf][-1]))
+            ev = _round_series_to_target(
+                raw_ev[last_leaf], leaf_bac[last_leaf], keep_last=True
+            )
+            leaf_cents[last_leaf]["EV"] = _to_cents(ev)
 
         # Each FS predecessor, in the same WBS element or another, is one dependency.
         for w_idx, plan in enumerate(wbs_plans):
@@ -439,11 +519,26 @@ def validate_portfolio(data: Mapping[str, pd.DataFrame]) -> None:
         _fail("project_id/wbs_id/period must be unique in reports.")
     if activities.duplicated(["project_id", "activity_id"]).any():
         _fail("project_id/activity_id must be unique in activities.")
+    # Checked before the leaf rules, which look periods up by whole number.
+    period = pd.to_numeric(reports["period"], errors="coerce")
+    if period.isna().any() or (period != period.round()).any():
+        _fail("Report periods must be whole numbers.")
 
     _validate_tree(projects, wbs)
     _validate_leaves(projects, wbs, leaf_periods(data))
     _validate_rollups(wbs, reports)
+    _validate_period_ends(projects, reports)
     _validate_schedule(projects, wbs, activities, dependencies)
+
+
+def _validate_period_ends(projects: pd.DataFrame, reports: pd.DataFrame) -> None:
+    """Each row's ``period_end`` is the last day of its period, counted from ``start_date``."""
+    start_dates = projects.set_index("project_id")["start_date"]
+    for project_id, rows in reports.groupby("project_id"):
+        ends = period_end_dates(str(start_dates[project_id]), int(rows["period"].max()))
+        expected = [ends[int(period) - 1] for period in rows["period"]]
+        if rows["period_end"].astype(str).tolist() != expected:
+            _fail(f"{project_id}: period_end does not match start_date and period.")
 
 
 def _validate_tree(projects: pd.DataFrame, wbs: pd.DataFrame) -> None:
@@ -569,12 +664,16 @@ def _validate_rollups(wbs: pd.DataFrame, reports: pd.DataFrame) -> None:
     )
     if not elements.sort_values().equals(reported.sort_values()):
         _fail("Reports must cover exactly the elements in the wbs table.")
-    rows_per_element = reports.groupby(["project_id", "wbs_id"]).size()
+    # Periods are whole (checked up front) and keys are unique, so a count of
+    # horizon rows running from 1 to horizon is exactly the periods 1..horizon.
+    periods = reports.groupby(["project_id", "wbs_id"])["period"]
     horizon = reports.groupby("project_id")["period"].max()
-    expected = horizon.reindex(
-        rows_per_element.index.get_level_values("project_id")
-    ).to_numpy()
-    if not np.array_equal(rows_per_element.to_numpy(), expected):
+    expected = horizon.reindex(periods.size().index.get_level_values("project_id")).to_numpy()
+    if not (
+        np.array_equal(periods.size().to_numpy(), expected)
+        and (periods.min().to_numpy() == 1).all()
+        and np.array_equal(periods.max().to_numpy(), expected)
+    ):
         _fail("Reports are not rectangular within each project.")
 
     ordered = reports.sort_values(["project_id", "wbs_id", "period"])
@@ -636,13 +735,16 @@ def _validate_schedule(
     succ_key = pd.MultiIndex.from_frame(dependencies[["project_id", "successor_id"]])
     if not (pred_key.isin(keyed.index).all() and succ_key.isin(keyed.index).all()):
         _fail("A dependency names an activity that does not exist.")
-    if (dependencies["relationship"] != FINISH_TO_START).any() or (
-        dependencies["lag_periods"] < 0
-    ).any():
+    if dependencies.duplicated(["project_id", "predecessor_id", "successor_id"]).any():
+        _fail("project_id/predecessor_id/successor_id must be unique in dependencies.")
+    lag = pd.to_numeric(dependencies["lag_periods"], errors="coerce")
+    if lag.isna().any() or (lag != lag.round()).any():
+        _fail("Dependency lag_periods must be whole numbers of periods.")
+    if (dependencies["relationship"] != FINISH_TO_START).any() or (lag < 0).any():
         _fail("Dependencies must be finish-to-start with a non-negative lag.")
     pred_finish = keyed.loc[pred_key, "planned_finish_period"].to_numpy()
     succ_start = keyed.loc[succ_key, "planned_start_period"].to_numpy()
-    if (pred_finish + dependencies["lag_periods"].to_numpy() >= succ_start).any():
+    if (pred_finish + lag.to_numpy() >= succ_start).any():
         _fail(
             "A baseline successor starts before its finish-to-start predecessor finishes."
         )

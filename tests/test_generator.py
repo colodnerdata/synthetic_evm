@@ -11,7 +11,8 @@ follows or precedes it elsewhere in the list.
 
 Cent reconciliation. Every amount is rounded to cents, and the residual goes on
 the last non-zero element, so each total equals its target exactly in integer
-cents.
+cents. A negative residual larger than that element is taken from earlier
+non-zero elements instead, a cent at a time, so no amount goes below zero.
 
 Dynamic horizon. A project reports through max(planned duration, period of its
 final earned value). That is checkable from the public tables alone: the last
@@ -525,3 +526,29 @@ def test_schedule_scenarios_finish_later_than_the_others(seed_sweep):
     late = horizon[["schedule_slip", "combined_overrun"]].mean()
     on_plan = horizon[["nominal", "ahead_of_plan", "efficient_execution"]].mean()
     assert late - on_plan > 1.5
+
+
+def test_a_negative_residual_is_spread_so_no_period_goes_below_a_cent():
+    # Rounding each month up leaves 0.03 too much; the last month holds only 0.01.
+    values = np.array([1.006, 1.006, 1.006, 0.006])
+    rounded = generator._round_series_to_target(values, 3.0)
+    assert int(round(rounded.sum() * 100)) == 300
+    assert np.all(rounded[np.flatnonzero(values)] >= 0.01)
+
+
+def test_a_residual_too_large_for_a_cent_each_lets_earlier_periods_reach_zero():
+    values = np.array([0.006] * 5)
+    rounded = generator._round_series_to_target(values, 0.03)
+    assert int(round(rounded.sum() * 100)) == 3
+    assert np.all(rounded >= 0)
+    kept = generator._round_series_to_target(values, 0.03, keep_last=True)
+    assert int(round(kept.sum() * 100)) == 3
+    assert np.all(kept >= 0) and kept[-1] == 0.01
+
+
+@pytest.mark.parametrize(
+    ("seed", "total_bac", "n_wbs"), [(17, 1e6, 30), (9, 1e5, 30), (3, 1e4, 30)]
+)
+def test_small_budgets_spread_over_many_elements_still_validate(seed, total_bac, n_wbs):
+    data = generate_portfolio(seed=seed, total_bac=total_bac, n_wbs=n_wbs)
+    synthetic_evm.validate_portfolio(data)
