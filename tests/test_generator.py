@@ -536,6 +536,16 @@ def test_a_negative_residual_is_spread_so_no_period_goes_below_a_cent():
     assert np.all(rounded[np.flatnonzero(values)] >= 0.01)
 
 
+def test_a_residual_too_large_for_a_cent_each_lets_earlier_periods_reach_zero():
+    values = np.array([0.006] * 5)
+    rounded = generator._round_series_to_target(values, 0.03)
+    assert int(round(rounded.sum() * 100)) == 3
+    assert np.all(rounded >= 0)
+    kept = generator._round_series_to_target(values, 0.03, keep_last=True)
+    assert int(round(kept.sum() * 100)) == 3
+    assert np.all(kept >= 0) and kept[-1] == 0.01
+
+
 @pytest.mark.parametrize(
     ("seed", "total_bac", "n_wbs"), [(17, 1e6, 30), (9, 1e5, 30), (3, 1e4, 30)]
 )

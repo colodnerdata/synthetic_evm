@@ -136,8 +136,9 @@ def _round_series_to_target(
 
     The residual goes on the last non-zero period. When that would take the
     period below zero, the residual is spread backwards instead, a cent at a
-    time, leaving every period that had value with at least one cent. Any
-    series that the one-period rule already handles comes out unchanged.
+    time, leaving every period that had value with at least one cent where the
+    total allows it and letting earlier periods reach zero where it does not.
+    Any series that the one-period rule already handles comes out unchanged.
 
     Parameters
     ----------
@@ -179,25 +180,33 @@ def _round_series_to_target(
     if moved >= floor - HALF_CENT or not len(candidates):
         rounded[idx] = moved
         return rounded
-    return _spread_negative_residual(rounded, candidates, correction)
+    return _spread_negative_residual(rounded, candidates, correction, keep_last=keep_last)
 
 
 def _spread_negative_residual(
-    rounded: np.ndarray, candidates: np.ndarray, correction: float
+    rounded: np.ndarray,
+    candidates: np.ndarray,
+    correction: float,
+    keep_last: bool = False,
 ) -> np.ndarray:
-    """Take a negative residual from the latest periods first, keeping a cent in each.
+    """Take a negative residual from the latest periods first, in whole cents.
 
-    Works in whole cents so the total stays exact.
+    A first pass leaves a cent in every period that had value. If that is not
+    enough, a second pass lets those periods fall to zero, except the last one
+    when ``keep_last`` asks for it to keep its cent. Working in whole cents
+    keeps the total exact.
     """
     cents = _to_cents(rounded)
     owed = -int(round(correction * 100))
-    for i in candidates[::-1]:
-        take = min(owed, int(cents[i]) - 1)
-        if take > 0:
-            cents[i] -= take
-            owed -= take
-        if owed == 0:
-            return cents / 100.0
+    for floor in (1, 0):
+        for i in candidates[::-1]:
+            keep = 1 if keep_last and i == candidates[-1] else floor
+            take = min(owed, int(cents[i]) - keep)
+            if take > 0:
+                cents[i] -= take
+                owed -= take
+            if owed == 0:
+                return cents / 100.0
     raise ValueError(
         "Cannot reconcile the series to its target without a negative period."
     )
@@ -651,8 +660,11 @@ def _validate_rollups(wbs: pd.DataFrame, reports: pd.DataFrame) -> None:
     )
     if not elements.sort_values().equals(reported.sort_values()):
         _fail("Reports must cover exactly the elements in the wbs table.")
-    # Keys are unique, so a count of horizon rows running from 1 to horizon is
-    # exactly the periods 1..horizon.
+    period = pd.to_numeric(reports["period"], errors="coerce")
+    if period.isna().any() or (period != period.round()).any():
+        _fail("Report periods must be whole numbers.")
+    # Periods are whole and keys are unique, so a count of horizon rows running
+    # from 1 to horizon is exactly the periods 1..horizon.
     periods = reports.groupby(["project_id", "wbs_id"])["period"]
     horizon = reports.groupby("project_id")["period"].max()
     expected = horizon.reindex(periods.size().index.get_level_values("project_id")).to_numpy()

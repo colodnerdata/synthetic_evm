@@ -300,3 +300,11 @@ def test_reports_whose_periods_do_not_start_at_one(portfolio):
     reports.loc[(reports["project_id"] == "P001") & (reports["period"] == 1), "period"] = 0
     with pytest.raises(AssertionError, match="not rectangular"):
         validate_portfolio(portfolio)
+
+
+def test_a_fractional_period(portfolio):
+    reports = portfolio["reports"]
+    reports["period"] = reports["period"].astype(float)
+    reports.loc[(reports["project_id"] == "P001") & (reports["period"] == 2), "period"] = 2.5
+    with pytest.raises(AssertionError, match="whole numbers"):
+        validate_portfolio(portfolio)
